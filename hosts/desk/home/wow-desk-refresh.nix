@@ -870,6 +870,12 @@ let
         return 1
       }
 
+      # Desk is the record: the worktree follows main first, so the
+      # exports and tables run main's code (otherwise it stays at the
+      # main of the last Claude session's pass).
+      if grep -qE '"master": *"desk"' "$store/master.json" 2>/dev/null; then
+        prepare_worktree || true
+      fi
       # Every trigger: the alerts first, Claude or not; or, for a store not
       # seeded yet, the alerts run that seeds it from the session cache.
       if alerts_on || seedable; then run_alerts || true; fi
