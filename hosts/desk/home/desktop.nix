@@ -46,7 +46,30 @@ in
   # settings. Which terminal is "the" terminal is decided once, system-side,
   # by xdg-terminal-exec (../desktop.nix); niri's Mod+Return and the
   # launcher's Terminal=true apps both go through it.
-  programs.ghostty.enable = true;
+  #
+  # One process per window. The upstream desktop entry runs
+  # `ghostty --gtk-single-instance=true`, which hands each new window to the
+  # oldest running ghostty over D-Bus. On 2026-11-30 that instance, up since
+  # Nov 12, had taken to refocusing an existing window instead of opening
+  # one, so Mod+Return mostly did nothing, while a standalone instance opened
+  # fine. The flag is on the command line, where a config setting cannot
+  # override it, so the entry itself is rewritten. This is a symlinkJoin, not
+  # an overrideAttrs, so ghostty is not rebuilt.
+  programs.ghostty = {
+    enable = true;
+    package = pkgs.symlinkJoin {
+      name = "ghostty-standalone-${pkgs.ghostty.version}";
+      paths = [ pkgs.ghostty ];
+      inherit (pkgs.ghostty) meta;
+      postBuild = ''
+        entry=share/applications/com.mitchellh.ghostty.desktop
+        rm "$out/$entry"
+        sed 's/--gtk-single-instance=true/--gtk-single-instance=false/g' \
+          "${pkgs.ghostty}/$entry" > "$out/$entry"
+        ! grep -q 'single-instance=true' "$out/$entry"
+      '';
+    };
+  };
 
   # The desktop shell, one Quickshell config (./quickshell): the wallpaper,
   # notification pop-ups and history, and a panel on Mod+Shift+N with the clock, status
