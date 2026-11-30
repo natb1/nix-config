@@ -63,16 +63,27 @@
 # ── The alerts ────────────────────────────────────────────────────────────────
 #
 # Once wow-plan's main has `desk_refresh.py alerts` (its "desk refresh alerts
-# v1" marker), every trigger runs it from the worktree first, with no
-# session, in place of the fast path below: the Deal emails and the daily
-# summary, written into the mail spool (../wow-mail-spool.nix) and committed
-# to desk's local store once root has sent them. A new collection in that
-# store (<~/.local/state/wow-store>/collected, written by wow-desk-collect.nix)
-# is a trigger too. One that lands while this script runs (systemd folds that
-# start into the running one) gets the alerts while it waits or a session
-# runs, and otherwise before the script exits, which runs them again until
-# the collection stops changing. `wow-desk-refresh --no-alerts` goes back to
-# the fast path.
+# v1" marker) and desk's local store is seeded, every trigger runs
+# `desk_refresh.py alerts --tables` from the worktree first, with no session,
+# in place of the fast path below: the Deal emails and the daily summary,
+# written into the mail spool (../wow-mail-spool.nix) and committed to desk's
+# local store once root has sent them, and the desk view's Deals tables
+# (<store>/tables). A seeded store has T/_meta.json,
+# T/prices_broad/_deals-rp.json and T/prices_broad/_tsm-region-0.json. Until
+# it does, the fast path keeps running; a store with no T/_meta.json and a
+# session cache (<state dir>/cache/have and cache/meta.json) gets one alerts
+# run per trigger, which seeds the store from that cache.
+# A new collection in that store (<~/.local/state/wow-store>/collected,
+# written by wow-desk-collect.nix) is a trigger too. One that lands while this
+# script runs (systemd folds that start into the running one) gets the alerts
+# while it waits or a session runs, and otherwise before the script exits,
+# which runs them again until the collection stops changing. A collection
+# counts as handled only once the alerts exit 0; an alerts run that stopped
+# (exit 3) leaves it due, so it is tried again a minute later (while
+# waiting) or before the exit. While a session runs, the alerts wait at most
+# 5 seconds for their lock (the session's own run may hold it), so the
+# session's deadline is still kept. `wow-desk-refresh --no-alerts` goes back
+# to the fast path.
 #
 # ── Publishing only (steps v3) ────────────────────────────────────────────────
 #
@@ -393,7 +404,18 @@ let
       # Whether the worktree's desk_refresh.py (wow-plan main) has a marker.
       has() { grep -qF "$1" "$wt/forever/t52p/desk_refresh.py" 2>/dev/null; }
       v3() { has ${lib.escapeShellArg stepsV3Marker}; }
-      alerts_on() { [ "$alerts" = 1 ] && has ${lib.escapeShellArg alertsMarker}; }
+      # A seeded store (see "The alerts" above): the alerts replace the fast
+      # path only then.
+      seeded() {
+        [ -s "$store/T/_meta.json" ] && [ -s "$store/T/prices_broad/_deals-rp.json" ] &&
+          [ -s "$store/T/prices_broad/_tsm-region-0.json" ]
+      }
+      alerts_on() { [ "$alerts" = 1 ] && has ${lib.escapeShellArg alertsMarker} && seeded; }
+      # A store the alerts can seed from the last session's cache.
+      seedable() {
+        [ "$alerts" = 1 ] && has ${lib.escapeShellArg alertsMarker} && [ ! -e "$store/T/_meta.json" ] &&
+          [ -d "$state/cache/have" ] && [ -s "$state/cache/meta.json" ]
+      }
 
       # Each account's ForeverPlanLog.lua, and each character's
       # GearQuestForever.lua (the gear targets the refresh exports).
@@ -537,32 +559,55 @@ let
       # Each email these alerts got sent (a new file in the spool's sent/) is
       # listed in <state>/sent-unpublished until a session that started
       # after it published (email_new below); a session's own emails and the
-      # health emails are not listed.
-      alerts_ran=0
-      sent_names() { find "$spool/sent" -maxdepth 1 -name '*.eml' -printf '%f\n' 2>/dev/null | sort || true; }
+      # health emails (<UTC>-health.eml, wow-desk-collect.nix) are not listed.
+      alerts_ran=0 alerts_failed_at=0
+      sent_names() {
+        find "$spool/sent" -maxdepth 1 -name '*.eml' ! -name '*-health.eml' -printf '%f\n' 2>/dev/null | sort || true
+      }
+      # run_alerts [LOCK_TIMEOUT]: the alerts, with the Deals tables. The
+      # collection they ran on is recorded as handled only after exit 0
+      # (desk_refresh.py exits 3 when the alerts stopped or failed), so a
+      # stopped run leaves it due. Fails when the alerts did not exit 0.
       run_alerts() {
-        local before
+        local before stamp rc=0
+        local -a lock=()
+        [ -z "''${1:-}" ] || lock=(--lock-timeout "$1")
         alerts_ran=1
-        { cat "$store/collected" 2>/dev/null || true; } >"$state/alerts-collected"
+        stamp=$(cat "$store/collected" 2>/dev/null || true)
         before=$(sent_names)
-        echo "alerts: desk_refresh.py alerts"
-        (cd "$wt" && python3 -I forever/t52p/desk_refresh.py alerts) || echo "alerts failed; the next trigger runs them again"
+        echo "alerts: desk_refresh.py alerts --tables ''${lock[*]}"
+        (cd "$wt" && python3 -I forever/t52p/desk_refresh.py alerts --tables "''${lock[@]}") || rc=$?
         comm -13 <(printf '%s\n' "$before" | sed '/^$/d') <(sent_names) >>"$state/sent-unpublished"
+        if [ "$rc" = 0 ]; then
+          printf '%s\n' "$stamp" >"$state/alerts-collected"
+          alerts_failed_at=0
+          return 0
+        fi
+        echo "alerts stopped (exit $rc); the collection stays due and they run again"
+        alerts_failed_at=$(date +%s)
+        return 1
       }
       alerts_due() {
         alerts_on &&
           [ "$(cat "$store/collected" 2>/dev/null || true)" != "$(cat "$state/alerts-collected" 2>/dev/null || true)" ]
       }
+      # From the polling loops (a session's, the save's wait): a lock wait of
+      # 5 seconds at most, so a session's own run holding alert.lock never
+      # holds up the deadline; after a stopped run, again a minute later.
       maybe_alerts() {
-        if alerts_due; then run_alerts; fi
+        alerts_due || return 0
+        [ $(($(date +%s) - alerts_failed_at)) -ge 60 ] || return 0
+        run_alerts 5 || true
       }
-      # Before exiting: until the collection stops changing (5 runs at most).
+      # Before exiting: until the collection stops changing (5 runs at most;
+      # two stopped runs end it, and the next trigger runs them again).
       final_alerts() {
-        local i
+        local i failed=0
         for i in 1 2 3 4 5; do
           alerts_due || return 0
-          echo "alerts: a collection landed during this run"
-          run_alerts
+          echo "alerts: a collection landed during this run, or the last alerts stopped"
+          run_alerts || failed=$((failed + 1))
+          [ "$failed" -lt 2 ] || return 0
         done
       }
 
@@ -721,7 +766,8 @@ let
           sleep 2
         done
       }
-      # The alerts replace the fast path once main has them.
+      # The alerts replace the fast path once main has them and the store is
+      # seeded.
       maybe_fast() {
         if [ "$fast" = 1 ] && ! alerts_on && snapshot_new; then fast_path; fi
       }
@@ -824,8 +870,9 @@ let
         return 1
       }
 
-      # Every trigger: the alerts first, Claude or not.
-      if alerts_on; then run_alerts; fi
+      # Every trigger: the alerts first, Claude or not; or, for a store not
+      # seeded yet, the alerts run that seeds it from the session cache.
+      if alerts_on || seedable; then run_alerts || true; fi
       if unchanged "$(current_hashes)" && ! email_new; then
         echo "no source changed since the last refresh"
         exit 0
@@ -834,7 +881,7 @@ let
         rm -f "$state/retry"
         prepare_worktree
         # A main that gained the alerts since the worktree was last reset.
-        [ "$alerts_ran" = 1 ] || ! alerts_on || run_alerts
+        if [ "$alerts_ran" = 0 ] && { alerts_on || seedable; }; then run_alerts || true; fi
         maybe_fast
         settle
         maybe_fast

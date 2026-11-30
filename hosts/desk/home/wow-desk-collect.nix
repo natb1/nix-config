@@ -14,7 +14,11 @@
 #   and by a timer at :27, :42 and :57, a few minutes after the snapshot
 #   usually changes; a snapshot already archived does nothing.
 # - wow-desk-collect-ahl: the AHledger prices, every 3 hours at :07
-#   (`desk_collect.py ahl`).
+#   (`desk_collect.py ahl`). Its batches stay local (applied as derived,
+#   never published) until the file <store>/ahl-publish exists; then it runs
+#   `desk_collect.py ahl --publish`, which journals them for the next publish
+#   session. Create that file once the cloud task no longer collects
+#   AHledger (your call): `touch ~/.local/state/wow-store/ahl-publish`.
 # - wow-desk-collect-health: hourly at :17 (`desk_collect.py health`). When
 #   collection or publishing has been stuck for hours, it writes one plain
 #   email into the desk refresh's mail spool (../wow-mail-spool.nix), which
@@ -95,6 +99,14 @@ let
         git -C "$repo" show "origin/main:forever/t52p/$f.py" >"$t/.$f.py.new"
         mv -f "$t/.$f.py.new" "$t/$f.py"
       done
+      # The plan's watched set (forever/t52/market52.json), the base of
+      # desk_collect.py's fallback before a publish has saved the page's own;
+      # optional: without it the fallback is the store's watched ids alone.
+      if git -C "$repo" show "origin/main:forever/t52/market52.json" >"$t/.market52.json.new" 2>/dev/null; then
+        mv -f "$t/.market52.json.new" "$t/market52.json"
+      else
+        rm -f "$t/.market52.json.new"
+      fi
       flock -u 8
 
       # The page's watched set, once a publish has saved it (desk_collect.py
@@ -109,7 +121,10 @@ let
           ;;
         ahl)
           mkdir -p "$ahl"
-          exec python3 -I "$t/desk_collect.py" ahl --tools "$t" --root "$store" --state "$ahl" "''${m52[@]}"
+          # Publishing AHledger from desk: only once you created the file.
+          pub=()
+          [ ! -e "$store/ahl-publish" ] || pub=(--publish)
+          exec python3 -I "$t/desk_collect.py" ahl --tools "$t" --root "$store" --state "$ahl" "''${m52[@]}" "''${pub[@]}"
           ;;
         health)
           exec python3 -I "$t/desk_collect.py" health --root "$store" --spool "$refresh/mail-spool" --recipient-file "$refresh/recipient"

@@ -320,6 +320,9 @@
               # The alerts, on every trigger and on a new collection.
               grep -qF 'python3 -I forever/t52p/desk_refresh.py alerts' ${script} || fail "the script has no alerts"
               grep -qF 'desk refresh alerts v1' ${script} || fail "the alerts do not check for their marker"
+              grep -qF 'python3 -I forever/t52p/desk_refresh.py alerts --tables' ${script} || fail "the alerts do not write the Deals tables"
+              grep -qF 'T/prices_broad/_deals-rp.json' ${script} || fail "the alerts do not wait for a seeded store"
+              grep -qF "! -name '*-health.eml'" ${script} || fail "health emails are listed as the alerts'"
               grep -q '^PathChanged=.*/\.local/state/wow-store/collected$' ${unit "wow-desk-refresh-collected.path"} ||
                 fail "a new collection does not trigger the refresh"
               grep -qx 'Unit=wow-desk-refresh.service' ${unit "wow-desk-refresh-collected.path"} || fail "the collection path starts another unit"
@@ -472,6 +475,22 @@
                       date +%s%N >"$WOW_DESK_REFRESH_STORE/collected"
                       rm -f "$STUB/collect-in-alerts"
                     fi
+                    # The alerts seed the store from the session cache.
+                    if [ -e "$STUB/alerts-seed" ]; then
+                      mkdir -p "$WOW_DESK_REFRESH_STORE/T/prices_broad"
+                      echo '{}' >"$WOW_DESK_REFRESH_STORE/T/_meta.json"
+                      echo '{}' >"$WOW_DESK_REFRESH_STORE/T/prices_broad/_deals-rp.json"
+                      echo '{}' >"$WOW_DESK_REFRESH_STORE/T/prices_broad/_tsm-region-0.json"
+                      rm -f "$STUB/alerts-seed"
+                    fi
+                    # The health email root sends meanwhile.
+                    if [ -e "$STUB/alerts-health" ]; then
+                      mkdir -p "$WOW_DESK_REFRESH_STATE/mail-spool/sent"
+                      echo mail >"$WOW_DESK_REFRESH_STATE/mail-spool/sent/$(date +%s%N)-health.eml"
+                      rm -f "$STUB/alerts-health"
+                    fi
+                    # The alerts stopped (exit 3) while the file exists.
+                    if [ -s "$STUB/alerts-rc" ]; then exit "$(cat "$STUB/alerts-rc")"; fi
                     ;;
                 esac
               '';
@@ -628,9 +647,25 @@
               # ── The alerts (main gains the alerts marker) ──
               commit() { printf '%s\n' "$@" >"$TMPDIR/src/forever/t52p/desk_refresh.py"; git -C "$TMPDIR/src" commit -qam "$1"; }
               commit '# desk refresh steps v2' '# desk refresh fast steps v1' '# desk refresh quick steps v1' '# desk refresh alerts v1'
+              # The store is not seeded and there is no session cache: the
+              # fast path still runs, and no alerts.
+              echo six-a >"$st/snapshot"
+              go none
+              grep -q 'desk_refresh.py alerts' "$STUB/log" && fail "the alerts ran on a store that is not seeded"
+              grep -q 'desk_refresh.py fast' "$STUB/log" || fail "a store that is not seeded ran no fast path"
+              # Not seeded, with a session cache: one alerts run seeds it,
+              # and the fast path no longer runs.
+              mkdir -p "$st/cache/have"
+              echo '{}' >"$st/cache/meta.json"
+              touch "$STUB/alerts-seed"
+              echo six-b >"$st/snapshot"
+              go none
+              [ "$(grep -c 'desk_refresh.py alerts' "$STUB/log")" = 1 ] || fail "a seedable store got no one alerts run"
+              grep -q 'desk_refresh.py fast' "$STUB/log" && fail "the fast path ran once the alerts seeded the store"
+              [ -e "$WOW_DESK_REFRESH_STORE/T/prices_broad/_deals-rp.json" ] || fail "the stub did not seed"
               echo six >"$st/snapshot"
               go none
-              grep -q 'desk_refresh.py alerts' "$STUB/log" || fail "a new snapshot ran no alerts"
+              grep -q 'desk_refresh.py alerts --tables' "$STUB/log" || fail "a new snapshot ran no alerts with the tables"
               grep -q 'desk_refresh.py fast' "$STUB/log" && fail "the fast path ran beside the alerts"
               [ "$(grep -c '^session desk-refresh-[0-9]' "$STUB/log")" = 1 ] || fail "no full session after the alerts"
               # Every trigger runs the alerts, also with no source changed.
@@ -644,6 +679,22 @@
               [ "$(grep -c 'desk_refresh.py alerts' "$STUB/log")" = 2 ] || fail "a collection during the session ran no alerts"
               s=$(first '^session ') a=$(grep -n 'desk_refresh.py alerts' "$STUB/log" | tail -1 | cut -d: -f1)
               [ "$a" -gt "$s" ] || fail "the second alerts did not run during the session"
+              grep 'desk_refresh.py alerts' "$STUB/log" | tail -1 | grep -q -- '--tables --lock-timeout 5$' ||
+                fail "the alerts during the session do not wait at most 5 seconds for their lock"
+              grep 'desk_refresh.py alerts' "$STUB/log" | head -1 | grep -q -- '--lock-timeout' &&
+                fail "the trigger's own alerts got the short lock wait"
+              # Alerts that stop (exit 3): the collection stays due and they
+              # run again before the exit (two stopped runs end it) ...
+              date +%s%N >"$WOW_DESK_REFRESH_STORE/collected"
+              echo 3 >"$STUB/alerts-rc"
+              go none
+              [ "$(grep -c 'desk_refresh.py alerts' "$STUB/log")" = 3 ] || fail "stopped alerts were not run again before the exit"
+              cmp -s "$WOW_DESK_REFRESH_STORE/collected" "$st/alerts-collected" && fail "stopped alerts marked the collection handled"
+              # ... and the next trigger runs them; once they exit 0, it is handled.
+              rm "$STUB/alerts-rc"
+              go none
+              [ "$(grep -c 'desk_refresh.py alerts' "$STUB/log")" = 1 ] || fail "not one alerts run once they succeed"
+              cmp -s "$WOW_DESK_REFRESH_STORE/collected" "$st/alerts-collected" || fail "alerts that exited 0 did not mark the collection handled"
               # --no-alerts: the fast path again.
               echo eight >"$st/snapshot"
               go none --no-alerts
@@ -702,6 +753,11 @@
               grep -q 'an email was sent$' "$TMPDIR/out.txt" || fail "the publish was not for the email"
               go none
               grep -q '^session ' "$STUB/log" && fail "an email already published started another session"
+              # A health email root sent while the alerts ran: not listed, no session.
+              touch "$STUB/alerts-health"
+              go none
+              grep -q '^session ' "$STUB/log" && fail "a health email sent during the alerts started a session"
+              grep -q -- '-health.eml' "$st/sent-unpublished" && fail "a health email was listed as the alerts'"
               # The session's own run sends an email: no repass for it.
               save save7 none
               touch -d '-1 hour' "$st/session-started"
@@ -816,6 +872,14 @@
                 fail "snapshot with m52.json: $(cat "$STUB_LOG")"
               run ahl
               [ "$(cat "$STUB_LOG")" = "ahl --tools $t --root $TMPDIR/store --state $TMPDIR/ahl --m52 $TMPDIR/store/m52.json" ] || fail "ahl: $(cat "$STUB_LOG")"
+              # <store>/ahl-publish: only then are AHledger's batches published.
+              touch "$TMPDIR/store/ahl-publish"
+              run ahl
+              [ "$(cat "$STUB_LOG")" = "ahl --tools $t --root $TMPDIR/store --state $TMPDIR/ahl --m52 $TMPDIR/store/m52.json --publish" ] ||
+                fail "ahl with ahl-publish: $(cat "$STUB_LOG")"
+              run snapshot
+              grep -q -- --publish "$STUB_LOG" && fail "the snapshot got --publish"
+              rm "$TMPDIR/store/ahl-publish"
               run health
               [ "$(cat "$STUB_LOG")" = "health --root $TMPDIR/store --spool $TMPDIR/refresh/mail-spool --recipient-file $TMPDIR/refresh/recipient" ] ||
                 fail "health: $(cat "$STUB_LOG")"
