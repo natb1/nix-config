@@ -365,7 +365,7 @@ let
 
   refresh = pkgs.writeShellApplication {
     name = "wow-desk-refresh";
-    runtimeInputs = [ pkgs.coreutils pkgs.findutils pkgs.gnugrep pkgs.gnused pkgs.git pkgs.jq pkgs.procps pkgs.util-linux ];
+    runtimeInputs = [ pkgs.coreutils pkgs.diffutils pkgs.findutils pkgs.gnugrep pkgs.gnused pkgs.git pkgs.jq pkgs.procps pkgs.systemd pkgs.util-linux ];
     text = ''
       force=0 fast=1 quick=1 alerts=1
       for arg in "$@"; do
@@ -870,11 +870,30 @@ let
         return 1
       }
 
+      # wow-view serves a copy of main's Deals page and server, taken at
+      # its start; when the worktree (now main) has other files, restart
+      # it, and the open pages reload themselves (they watch the page's
+      # revision), so no page needs a manual refresh after a merge.
+      view_follow_main() {
+        local own="$HOME/.local/state/wow-view/serve" f diff=0
+        [ -d "$own" ] && [ -d "$wt/forever/t52p/serve" ] || return 0
+        cmp -s "$wt/forever/t52p/dash/index.html" "$own/deals-index.html" || diff=1
+        for f in "$wt"/forever/t52p/serve/*; do
+          [ -f "$f" ] || continue
+          cmp -s "$f" "$own/$(basename "$f")" || diff=1
+        done
+        if [ "$diff" = 1 ]; then
+          echo "wow-view: main's pages changed; restarting it"
+          systemctl --user try-restart wow-view.service || true
+        fi
+      }
+
       # Desk is the record: the worktree follows main first, so the
       # exports and tables run main's code (otherwise it stays at the
       # main of the last Claude session's pass).
       if grep -qE '"master": *"desk"' "$store/master.json" 2>/dev/null; then
         prepare_worktree || true
+        view_follow_main
       fi
       # Every trigger: the alerts first, Claude or not; or, for a store not
       # seeded yet, the alerts run that seeds it from the session cache.

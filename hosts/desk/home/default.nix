@@ -13,6 +13,7 @@
   imports = [
     ./desktop.nix
     ./media.nix
+    ./playwright.nix
     ./wow-desk-collect.nix
     ./wow-desk-refresh.nix
     ./wow-sales-rp.nix
