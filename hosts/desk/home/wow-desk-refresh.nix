@@ -873,6 +873,13 @@ let
       # Every trigger: the alerts first, Claude or not; or, for a store not
       # seeded yet, the alerts run that seeds it from the session cache.
       if alerts_on || seedable; then run_alerts || true; fi
+      # Desk is the record (wow-plan README "Desk is the record"): the
+      # local store's master.json says so, the alerts above made the
+      # exports, the tables and the emails, and no Claude session runs.
+      if grep -qE '"master": *"desk"' "$store/master.json" 2>/dev/null; then
+        echo "desk is the record: the alerts ran; no Claude session"
+        exit 0
+      fi
       if unchanged "$(current_hashes)" && ! email_new; then
         echo "no source changed since the last refresh"
         exit 0
