@@ -1,9 +1,9 @@
-# The WoW desk refresh's mail spool: a Deal email the fast path wrote, sent
+# The WoW desk refresh's mail spool: an email the fast path wrote, sent
 # within seconds by root, with no Claude session in between.
 #
 # n8's desk refresh (home/wow-desk-refresh.nix) runs wow-plan's
 # `desk_refresh.py fast` on each new auction snapshot. When the spool
-# directory below exists, `fast` writes a due Deal email there as an RFC 822
+# directory below exists, `fast` writes a due email there as an RFC 822
 # file (To, Subject, Date, Message-ID, body; atomically: a hidden temp file,
 # then a rename to <UTC time>-deal.eml) instead of starting a session to send
 # it. Sending needs root, since msmtp's app password (mail.nix) is root-only
@@ -76,7 +76,7 @@ in
   ];
 
   systemd.services.wow-mail-spool = {
-    description = "Send the WoW desk refresh's spooled Deal emails";
+    description = "Send the WoW desk refresh's spooled emails";
     after = [ "network-online.target" "systemd-tmpfiles-setup.service" ];
     wants = [ "network-online.target" ];
     unitConfig.RequiresMountsFor = [ home ];

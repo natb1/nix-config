@@ -13,9 +13,11 @@
   imports = [
     ./desktop.nix
     ./media.nix
+    ./wow-desk-collect.nix
     ./wow-desk-refresh.nix
     ./wow-sales-rp.nix
     ./wow-tsm-sync.nix
+    ./wow-view.nix
   ];
 
   # rc servers for desk's private repos, beside the nix-config one

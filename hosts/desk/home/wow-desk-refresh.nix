@@ -37,16 +37,72 @@
 #
 # ── Content, not mtime ────────────────────────────────────────────────────────
 #
-# The TSM desktop app rewrites AppData.lua about twice an hour all day, mostly
-# its realm blocks, which the refresh does not use. So a trigger only wakes
-# the script: it hashes what the refresh reads (each ForeverPlanLog.lua and
-# GearQuestForever.lua,
-# AppData.lua's Forever-US region sale and region stat lines, or the whole
-# file if those lines are not found, and the snapshot stamp) and starts a
-# session only when a hash
-# differs from the last finished run's, kept in the state directory
-# (source-hashes). An unchanged write costs a few hashes and no session.
+# The TSM desktop app rewrites AppData.lua every 15 minutes all day, mostly
+# with the same data. So a trigger only wakes the script: it hashes what the
+# refresh reads (each ForeverPlanLog.lua and GearQuestForever.lua; of
+# AppData.lua only the downloadTime of the four blocks wow-plan's
+# tsm_region.py reads, the region sale and stat and the realm scan stat and
+# data, or the whole file if those are not found; and the snapshot stamp)
+# and starts a session only when a hash differs from the last finished run's,
+# kept in the state directory (source-hashes). An unchanged write costs a few
+# hashes and no session. The hashes are recorded only after a session that
+# finished (under steps v3, one that ran `desk_refresh.py done`; the v2
+# steps stop without done on a failed run, so there any session that went
+# idle counts), so a failed one leaves its sources due for the next trigger.
 # `wow-desk-refresh --force` runs regardless.
+#
+# ── Claude blocked ────────────────────────────────────────────────────────────
+#
+# A session that ends on Claude's usage limit ("You've hit your weekly limit ·
+# resets Nov 29, 8pm (America/New_York)") writes <state dir>/claude-blocked-until
+# (an epoch: the reset time when it parses, else an hour on; a time or date
+# already past is tomorrow's or next year's). Until then no session starts;
+# each trigger still resets the worktree and runs the alerts (below), or the
+# fast path's spooled Deal emails, and exits before the session.
+#
+# ── The alerts ────────────────────────────────────────────────────────────────
+#
+# Once wow-plan's main has `desk_refresh.py alerts` (its "desk refresh alerts
+# v1" marker) and desk's local store is seeded, every trigger runs
+# `desk_refresh.py alerts --tables` from the worktree first, with no session,
+# in place of the fast path below: the Deal emails and the daily summary,
+# written into the mail spool (../wow-mail-spool.nix) and committed to desk's
+# local store once root has sent them, and the desk view's Deals tables
+# (<store>/tables). A seeded store has T/_meta.json,
+# T/prices_broad/_deals-rp.json and T/prices_broad/_tsm-region-0.json. Until
+# it does, the fast path keeps running; a store with no T/_meta.json and a
+# session cache (<state dir>/cache/have and cache/meta.json) gets one alerts
+# run per trigger, which seeds the store from that cache.
+# A new collection in that store (<~/.local/state/wow-store>/collected,
+# written by wow-desk-collect.nix) is a trigger too. One that lands while this
+# script runs (systemd folds that start into the running one) gets the alerts
+# while it waits or a session runs, and otherwise before the script exits,
+# which runs them again until the collection stops changing. A collection
+# counts as handled only once the alerts exit 0; an alerts run that stopped
+# (exit 3) leaves it due, so it is tried again a minute later (while
+# waiting) or before the exit. While a session runs, the alerts wait at most
+# 5 seconds for their lock (the session's own run may hold it), so the
+# session's deadline is still kept. `wow-desk-refresh --no-alerts` goes back
+# to the fast path.
+#
+# ── Publishing only (steps v3) ────────────────────────────────────────────────
+#
+# Once main has "desk refresh steps v3", the session only publishes desk's
+# local store and tables (prepare --steps v3); it never emails, so it gets no
+# Gmail tool and is not told the recipient (the fast path's and the quick
+# table's short sessions keep both). Sessions are then coalesced:
+# - an email the alerts got sent (a new file in the spool's sent/ during
+#   `desk_refresh.py alerts`, listed in <state dir>/sent-unpublished) that
+#   no session started after it has published: at once (a session's own
+#   emails are in what it publishes, so they never cause a repass);
+# - a game save: after the settle, and at least 10 minutes after the last
+#   session's start (the script waits, running the alerts meanwhile);
+# - new data only (a snapshot, TSM): while you play (a WoW Forever client
+#   running, or a save in the last two hours) at most every 30 minutes,
+#   otherwise only once nothing was published for 3 hours (the :50 timer
+#   included); a deferred publish leaves its sources due;
+# - one repass at most, and only for a save or an email during the run (or a
+#   refused write). The quick table is not used: the save's session is it.
 #
 # ── Why a template for the accounts ───────────────────────────────────────────
 #
@@ -102,6 +158,24 @@
 # the fast steps marker gets no fast path. `wow-desk-refresh --no-fast` (or
 # fastPath = false below) turns it off.
 #
+# ── The quick table ───────────────────────────────────────────────────────────
+#
+# A game save (a /reload after an auction scan) should reach the Deals page
+# in about a minute and a half, not after the full session's reads and
+# writes (wow-plan README "The desk refresh", "The quick table"). When the
+# hashes of the SavedVariables (each ForeverPlanLog.lua and
+# GearQuestForever.lua) differ from both the last finished run's and the ones
+# the quick table last ran on (<state dir>/quick-sv), the script runs
+# wow-plan's `desk_refresh.py quick` from the worktree (no session) after the
+# settle, before the full session: about 20 seconds of export and analysis on
+# the last run's cached reads and the live snapshot. When it leaves
+# <state dir>/quick/steps.txt (a table that differs from the page's), a short
+# session (5-minute deadline) uploads the table and points the page at it.
+# Then the full session runs as before. Best effort, like the fast path: a
+# failure never stops the full run. A main whose desk_refresh.py lacks the
+# quick steps marker gets none. `wow-desk-refresh --no-quick` (or
+# quickPath = false below) turns it off.
+#
 # ── Why a background session, not `claude -p` ─────────────────────────────────
 #
 # Probed 2026-11-21 with claude-code 2.1.326, in a fresh worktree of
@@ -113,9 +187,12 @@
 # it and removes it from the session list (`claude agents`).
 #
 # Finished means the session's `status` (from `claude agents --json --all`)
-# went from busy to idle, or the session exited (no status). Its `state` is
-# the post-turn verdict and can stay "working" on an idle session, so it is
-# not used.
+# went from busy to idle, or the session exited (no status). For the steps
+# v3 full session, idle counts only once its transcript shows
+# `desk_refresh.py done` ran (or the usage limit); an idle one that has not
+# run done (one stopped mid-run) is polled to the deadline. Its
+# `state` is the post-turn verdict and can stay "working" on an idle
+# session, so it is not used.
 #
 # Because the session lives in the daemon's cgroup, TimeoutStartSec cannot kill
 # it; the script stops it itself (`claude stop`) at its 30-minute deadline, and
@@ -171,9 +248,19 @@ let
   prompt = "Run the desk refresh exactly as README.md 'The desk refresh' says.";
   promptSteps = "Run the desk refresh: run the command python3 -I forever/t52p/desk_refresh.py prepare and follow the steps it prints, exactly.";
   stepsMarker = "desk refresh steps v2";
+  # Steps v3 (see "Publishing only" above): the session publishes and never
+  # emails, so it gets no Gmail and no recipient.
+  promptStepsV3 = "Run the desk refresh: run the command python3 -I forever/t52p/desk_refresh.py prepare --steps v3 and follow the steps it prints, exactly.";
+  stepsV3Marker = "desk refresh steps v3";
+  # The Claude-free alerts (see "The alerts" above), in place of the fast path.
+  alertsMarker = "desk refresh alerts v1";
+  store = "${config.home.homeDirectory}/.local/state/wow-store";
   # The fast path (see above); false puts --no-fast on the service's command line.
   fastPath = true;
   fastMarker = "desk refresh fast steps v1";
+  # The quick table (see above); false puts --no-quick on the command line.
+  quickPath = true;
+  quickMarker = "desk refresh quick steps v1";
   spool = "${stateDir}/mail-spool";
   snapshotState = "${config.home.homeDirectory}/.local/state/wow-desk-refresh-snapshot";
   step = "python3 -I forever/t52p/desk_refresh.py";
@@ -215,14 +302,14 @@ let
 
   # Absolute paths in permission rules start with // (a single / is relative
   # to the settings file).
-  settings = pkgs.writeText "wow-desk-refresh-settings.json" (builtins.toJSON {
+  mkSettings = name: gmail: pkgs.writeText name (builtins.toJSON {
     disableBypassPermissionsMode = "disable";
     permissions = {
       defaultMode = "dontAsk";
       allow = [
         "ArtifactData"
         "Artifact"
-        "mcp__claude_ai_Gmail__send_message"
+      ] ++ lib.optional gmail "mcp__claude_ai_Gmail__send_message" ++ [
         "ToolSearch"
         "Read"
         "Edit(/${stateDir}/**)"
@@ -252,36 +339,42 @@ let
       hooks = [{ type = "command"; command = "${guard}/bin/wow-desk-refresh-guard"; }];
     }];
   });
+  settings = mkSettings "wow-desk-refresh-settings.json" true;
+  settingsV3 = mkSettings "wow-desk-refresh-settings-v3.json" false;
 
-  systemPrompt = lib.concatStringsSep " " [
+  mkSystemPrompt = recipient: lib.concatStringsSep " " ([
     "This is an unattended desk refresh started by wow-desk-refresh.service."
     "No one is watching and nothing can be asked: finish, or stop and say why."
     "The state directory is ${stateDir}: keep the procedure's state between runs there."
-    "The email recipient is the one line of ${stateDir}/recipient."
+  ] ++ lib.optional recipient "The email recipient is the one line of ${stateDir}/recipient." ++ [
     "Bash may run only '${step} prepare', '${step} run ...' and '${step} done ...', from the worktree root, with no cd, pipes, redirects or other shell syntax."
     "Write only under the state directory (never its mail-spool) or this worktree. Never delete an artifact or an asset."
-  ];
+  ]);
 
   # The session's command line, as a list; the flake check reads it back from
   # the built script.
-  claudeArgs = [
+  mkClaudeArgs = set: recipient: [
     "--bg"
     "--permission-mode" "dontAsk"
     "--setting-sources" "local"
-    "--settings" "${settings}"
-    "--append-system-prompt" systemPrompt
+    "--settings" "${set}"
+    "--append-system-prompt" (mkSystemPrompt recipient)
   ];
+  claudeArgs = mkClaudeArgs settings true;
+  claudeArgsV3 = mkClaudeArgs settingsV3 false;
 
   refresh = pkgs.writeShellApplication {
     name = "wow-desk-refresh";
-    runtimeInputs = [ pkgs.coreutils pkgs.findutils pkgs.gnugrep pkgs.gnused pkgs.git pkgs.jq pkgs.util-linux ];
+    runtimeInputs = [ pkgs.coreutils pkgs.findutils pkgs.gnugrep pkgs.gnused pkgs.git pkgs.jq pkgs.procps pkgs.util-linux ];
     text = ''
-      force=0 fast=1
+      force=0 fast=1 quick=1 alerts=1
       for arg in "$@"; do
         case "$arg" in
           --force) force=1 ;;
           --no-fast) fast=0 ;;
-          *) echo "usage: wow-desk-refresh [--force] [--no-fast]" >&2; exit 2 ;;
+          --no-quick) quick=0 ;;
+          --no-alerts) alerts=0 ;;
+          *) echo "usage: wow-desk-refresh [--force] [--no-fast] [--no-quick] [--no-alerts]" >&2; exit 2 ;;
         esac
       done
       # The WOW_DESK_REFRESH_* overrides are for the flake check, which runs
@@ -289,10 +382,18 @@ let
       state=''${WOW_DESK_REFRESH_STATE:-${lib.escapeShellArg stateDir}}
       wt=''${WOW_DESK_REFRESH_WORKTREE:-${lib.escapeShellArg worktree}}
       repo=''${WOW_DESK_REFRESH_REPO:-${lib.escapeShellArg repo}}
+      accounts=''${WOW_DESK_REFRESH_ACCOUNTS:-${lib.escapeShellArg accounts}}
+      store=''${WOW_DESK_REFRESH_STORE:-${lib.escapeShellArg store}}
+      # The full session's deadline, in seconds.
+      full_limit=''${WOW_DESK_REFRESH_DEADLINE:-1800}
       spool="$state/mail-spool"
       mkdir -p "$state"
       hashes="$state/source-hashes"
+      blocked_file="$state/claude-blocked-until"
       claude_args=(${lib.escapeShellArgs claudeArgs})
+      claude_args_v3=(${lib.escapeShellArgs claudeArgsV3})
+      # The usage limit's reset time is given in New York time.
+      export TZDIR=${pkgs.tzdata}/share/zoneinfo
 
       exec 9>"''${XDG_RUNTIME_DIR:-/tmp}/wow-desk-refresh.lock"
       if ! flock -n 9; then
@@ -300,26 +401,43 @@ let
         exit 0
       fi
 
+      # Whether the worktree's desk_refresh.py (wow-plan main) has a marker.
+      has() { grep -qF "$1" "$wt/forever/t52p/desk_refresh.py" 2>/dev/null; }
+      v3() { has ${lib.escapeShellArg stepsV3Marker}; }
+      # A seeded store (see "The alerts" above): the alerts replace the fast
+      # path only then.
+      seeded() {
+        [ -s "$store/T/_meta.json" ] && [ -s "$store/T/prices_broad/_deals-rp.json" ] &&
+          [ -s "$store/T/prices_broad/_tsm-region-0.json" ]
+      }
+      alerts_on() { [ "$alerts" = 1 ] && has ${lib.escapeShellArg alertsMarker} && seeded; }
+      # A store the alerts can seed from the last session's cache.
+      seedable() {
+        [ "$alerts" = 1 ] && has ${lib.escapeShellArg alertsMarker} && [ ! -e "$store/T/_meta.json" ] &&
+          [ -d "$state/cache/have" ] && [ -s "$state/cache/meta.json" ]
+      }
+
       # Each account's ForeverPlanLog.lua, and each character's
       # GearQuestForever.lua (the gear targets the refresh exports).
       svs() {
         shopt -s nullglob
-        local f=("${accounts}"/*/SavedVariables/ForeverPlanLog.lua
-          "${accounts}"/*/*/*/SavedVariables/GearQuestForever.lua)
+        local f=("$accounts"/*/SavedVariables/ForeverPlanLog.lua
+          "$accounts"/*/*/*/SavedVariables/GearQuestForever.lua)
         shopt -u nullglob
         [ "''${#f[@]}" = 0 ] || printf '%s\n' "''${f[@]}"
       }
 
-      # What the refresh reads: each file svs lists whole, and TSM's
-      # Forever-US region blocks (one line each), or all of AppData.lua if
-      # its format changed.
+      # What the refresh reads: each file svs lists whole; of TSM's
+      # AppData.lua, the downloadTime of the four blocks tsm_region.py reads
+      # (its region sale and stat, and its realm scan stat and data), or the
+      # whole file if its format changed; and the snapshot stamp.
       current_hashes() {
         local f h
         while read -r f; do
           sha256sum "$f"
         done < <(svs)
         if [ -f "${appData}" ]; then
-          h=$(grep -E '^select\(2, \.\.\.\)\.LoadData\("AUCTIONDB_REGION_(SALE|STAT)","Forever-US"' "${appData}" | sha256sum) ||
+          h=$(grep -oE 'LoadData\("AUCTIONDB_(REGION_SALE|REGION_STAT|NON_COMMODITY_SCAN_STAT|NON_COMMODITY_DATA)","[^"]+",\[\[return \{downloadTime=[0-9]+' "${appData}" | sort | sha256sum) ||
             h=$(sha256sum <"${appData}")
           echo "''${h%% *}  TSM region data"
         fi
@@ -349,6 +467,34 @@ let
         [ "$force" = 0 ] && [ -f "$hashes" ] && [ "$1" = "$(cat "$hashes")" ]
       }
 
+      # Claude's usage limit (see "Claude blocked" above): while
+      # <state>/claude-blocked-until (an epoch) is in the future, no session.
+      blocked() {
+        local till
+        till=$(cat "$blocked_file" 2>/dev/null) || return 1
+        [[ $till =~ ^[0-9]+$ ]] && [ "$(date +%s)" -lt "$till" ]
+      }
+      limit_hit() { grep -qE 'hit your .*limit' <<<"$1"; }
+      # note_limit MESSAGE: the reset time in "resets Nov 29, 8pm
+      # (America/New_York)" or "resets 8pm (America/New_York)", else an hour.
+      # A time already past is tomorrow's ("resets 1am" read at 23:10), and a
+      # date already past is next year's ("Jan 2" read in December).
+      note_limit() {
+        local when till now later
+        now=$(date +%s) till=""
+        when=$(sed -n 's/.*resets \(.*\) (America\/New_York).*/\1/p' <<<"$1" | head -1 | tr -d ,)
+        [ -z "$when" ] || till=$(date -d "TZ=\"America/New_York\" $when" +%s 2>/dev/null) || till=""
+        if [ -n "$till" ] && [ "$till" -le "$now" ]; then
+          if [[ $when =~ [A-Za-z]{3} ]]; then later="next year"; else later="tomorrow"; fi
+          till=$(date -d "TZ=\"America/New_York\" $when $later" +%s 2>/dev/null) || till=""
+        fi
+        if [ -z "$till" ] || [ "$till" -le "$now" ] || [ "$till" -gt $((now + 8 * 86400)) ]; then
+          till=$((now + 3600))
+        fi
+        echo "$till" >"$blocked_file"
+        echo "Claude's usage limit is reached; no session until $(date -d "@$till" '+%F %T %Z') (the alerts still run)"
+      }
+
       # The session started by this run, until it is removed. Stopped on any
       # exit, so it never outlives the script (it lives in the daemon's cgroup).
       id=""
@@ -359,7 +505,14 @@ let
         echo "session $id stopped and removed"
         id=""
       }
-      trap finish_session EXIT
+      # On every exit but a signal: the alerts for a collection that landed
+      # while this run was active (systemd folds that trigger into this run).
+      on_exit() {
+        local rc=$?
+        finish_session
+        [ "$rc" = 143 ] || ! declare -F final_alerts >/dev/null || final_alerts
+      }
+      trap on_exit EXIT
       trap 'exit 143' TERM INT HUP
 
       # Reset the worktree, but only when no live session has its cwd there.
@@ -398,17 +551,109 @@ let
         fi
       }
 
+      # The Claude-free alerts (see "The alerts" above): on every trigger,
+      # and while this run waits, on each new collection
+      # (<store>/collected), so a snapshot is never left for the next
+      # trigger. desk_refresh.py takes its own lock, so one beside a
+      # session's run is safe.
+      # Each email these alerts got sent (a new file in the spool's sent/) is
+      # listed in <state>/sent-unpublished until a session that started
+      # after it published (email_new below); a session's own emails and the
+      # health emails (<UTC>-health.eml, wow-desk-collect.nix) are not listed.
+      alerts_ran=0 alerts_failed_at=0
+      sent_names() {
+        find "$spool/sent" -maxdepth 1 -name '*.eml' ! -name '*-health.eml' -printf '%f\n' 2>/dev/null | sort || true
+      }
+      # run_alerts [LOCK_TIMEOUT]: the alerts, with the Deals tables. The
+      # collection they ran on is recorded as handled only after exit 0
+      # (desk_refresh.py exits 3 when the alerts stopped or failed), so a
+      # stopped run leaves it due. Fails when the alerts did not exit 0.
+      run_alerts() {
+        local before stamp rc=0
+        local -a lock=()
+        [ -z "''${1:-}" ] || lock=(--lock-timeout "$1")
+        alerts_ran=1
+        stamp=$(cat "$store/collected" 2>/dev/null || true)
+        before=$(sent_names)
+        echo "alerts: desk_refresh.py alerts --tables ''${lock[*]}"
+        (cd "$wt" && python3 -I forever/t52p/desk_refresh.py alerts --tables "''${lock[@]}") || rc=$?
+        comm -13 <(printf '%s\n' "$before" | sed '/^$/d') <(sent_names) >>"$state/sent-unpublished"
+        if [ "$rc" = 0 ]; then
+          printf '%s\n' "$stamp" >"$state/alerts-collected"
+          alerts_failed_at=0
+          return 0
+        fi
+        echo "alerts stopped (exit $rc); the collection stays due and they run again"
+        alerts_failed_at=$(date +%s)
+        return 1
+      }
+      alerts_due() {
+        alerts_on &&
+          [ "$(cat "$store/collected" 2>/dev/null || true)" != "$(cat "$state/alerts-collected" 2>/dev/null || true)" ]
+      }
+      # From the polling loops (a session's, the save's wait): a lock wait of
+      # 5 seconds at most, so a session's own run holding alert.lock never
+      # holds up the deadline; after a stopped run, again a minute later.
+      maybe_alerts() {
+        alerts_due || return 0
+        [ $(($(date +%s) - alerts_failed_at)) -ge 60 ] || return 0
+        run_alerts 5 || true
+      }
+      # Before exiting: until the collection stops changing (5 runs at most;
+      # two stopped runs end it, and the next trigger runs them again).
+      final_alerts() {
+        local i failed=0
+        for i in 1 2 3 4 5; do
+          alerts_due || return 0
+          echo "alerts: a collection landed during this run, or the last alerts stopped"
+          run_alerts || failed=$((failed + 1))
+          [ "$failed" -lt 2 ] || return 0
+        done
+      }
+
+      # last_text TRANSCRIPT: the session's last assistant text.
+      last_text() {
+        jq -rs '[.[] | select(.type == "assistant") | .message.content[]? | select(.type == "text") | .text] | last // ""' "$1"
+      }
+      # session_done TRANSCRIPT: whether the session ran desk_refresh.py done.
+      session_done() {
+        jq -es 'any(.[]; .type == "assistant" and any(.message.content[]?;
+          .type == "tool_use" and ((.input.command // "") | test("desk_refresh\\.py done"))))' "$1" >/dev/null 2>&1
+      }
+
       # run_session [PROMPT NAME SECONDS]: the full refresh's session by
-      # default; the fast path passes its own prompt, name and deadline.
+      # default; the fast path and the quick table pass their own prompt,
+      # name and deadline. Fails when the session did not finish: the usage
+      # limit, the deadline, no transcript, or (the v3 full session) no
+      # `desk_refresh.py done`.
       run_session() {
-        local out json rec st sid seen t0 now deadline transcript result p name limit
-        [ -s "$state/recipient" ] || echo "warning: $state/recipient is missing; the refresh has no one to email"
+        local out json rec st sid seen t0 now deadline transcript result p name limit waiting gated
+        local -a use=("''${claude_args[@]}")
+        if blocked; then
+          echo "no session: Claude is blocked until $(date -d "@$(cat "$blocked_file")" '+%F %T %Z')"
+          return 1
+        fi
+        # Only the v3 full session publishes without Gmail, and only it must
+        # run `desk_refresh.py done` to count as finished (the v2 steps stop
+        # without done on a failed run). The fast path and the quick table
+        # keep Gmail and the recipient: the fast steps may send by Gmail.
+        p=${lib.escapeShellArg prompt} name=desk-refresh limit=$full_limit gated=0
+        if [ "$#" = 3 ]; then
+          p=$1 name=$2 limit=$3
+        elif v3; then
+          use=("''${claude_args_v3[@]}") p=${lib.escapeShellArg promptStepsV3} gated=1
+          touch "$state/session-started"
+          cp "$state/sent-unpublished" "$state/sent-at-start" 2>/dev/null || : >"$state/sent-at-start"
+        else
+          has ${lib.escapeShellArg stepsMarker} && p=${lib.escapeShellArg promptSteps}
+          touch "$state/session-started"
+        fi
+        if [ "$gated" = 0 ] && [ ! -s "$state/recipient" ]; then
+          echo "warning: $state/recipient is missing; the refresh has no one to email"
+        fi
         # --bg picks the session id itself (it ignores --session-id) and
         # prints it: "backgrounded · <id> · <name>".
-        p=${lib.escapeShellArg prompt} name=desk-refresh limit=1800
-        grep -qF ${lib.escapeShellArg stepsMarker} "$wt/forever/t52p/desk_refresh.py" 2>/dev/null && p=${lib.escapeShellArg promptSteps}
-        if [ "$#" = 3 ]; then p=$1 name=$2 limit=$3; fi
-        out=$(cd "$wt" && claude "''${claude_args[@]}" -n "$name-$(date +%H%M)" "$p" </dev/null 2>&1) ||
+        out=$(cd "$wt" && claude "''${use[@]}" -n "$name-$(date +%H%M)" "$p" </dev/null 2>&1) ||
           { printf '%s\n' "$out"; return 1; }
         id=$(sed -n 's/^backgrounded · \([0-9a-f]*\).*/\1/p' <<<"$out" | head -1)
         if [ -z "$id" ]; then
@@ -416,11 +661,15 @@ let
           return 1
         fi
         echo "session $id started"
-        t0=$(date +%s) deadline=$(($(date +%s) + limit)) sid="" seen=0 json=""
-        # Finished once `status` is idle after it was seen busy, or once the
-        # session has exited (no status). Before it is first seen busy, only
-        # after two minutes, so a session still starting up is not taken for
-        # a finished one. A failed or garbled poll is retried.
+        t0=$(date +%s) deadline=$(($(date +%s) + limit)) sid="" seen=0 json="" transcript="" waiting=0
+        # Finished once `status` is idle after it was seen busy (for the v3
+        # full session, only once the transcript shows `desk_refresh.py done`
+        # ran, or the usage limit), or once the session has exited (no
+        # status). An idle v3 session that has not run done (one stopped
+        # mid-run) is polled to the deadline.
+        # Before it is first seen busy, only after two minutes, so a session
+        # still starting up is not taken for a finished one. A failed or
+        # garbled poll is retried.
         while :; do
           now=$(date +%s)
           if [ "$now" -ge "$deadline" ]; then
@@ -434,22 +683,41 @@ let
             st=$(jq -r '.status // ""' <<<"$rec")
             if [ "$st" = busy ]; then
               seen=1
-            elif { [ "$st" = idle ] || [ -z "$st" ]; } && { [ "$seen" = 1 ] || [ $((now - t0)) -ge 120 ]; }; then
+            elif [ -z "$st" ] && { [ "$seen" = 1 ] || [ $((now - t0)) -ge 120 ]; }; then
               break
+            elif [ "$st" = idle ] && { [ "$seen" = 1 ] || [ $((now - t0)) -ge 120 ]; }; then
+              [ "$gated" = 1 ] || break
+              [ -n "$transcript" ] || [ -z "$sid" ] ||
+                transcript=$(find "$HOME/.claude/projects" -name "$sid.jsonl" -print -quit)
+              if [ -n "$transcript" ] && { session_done "$transcript" || limit_hit "$(last_text "$transcript")"; }; then
+                break
+              fi
+              if [ "$waiting" = 0 ]; then
+                echo "session $id is idle but has not run desk_refresh.py done; polling it to the deadline"
+                waiting=1
+              fi
             fi
           elif jq -e 'type == "array"' <<<"$json" >/dev/null 2>&1 && [ $((now - t0)) -ge 120 ]; then
             echo "session $id is no longer listed"
             break
           fi
+          maybe_alerts
           sleep 5
         done
-        transcript=""
-        [ -n "$sid" ] && transcript=$(find "$HOME/.claude/projects" -name "$sid.jsonl" -print -quit)
-        if [ -n "$transcript" ] &&
-           result=$(jq -rs '[.[] | select(.type == "assistant") | .message.content[]? | select(.type == "text") | .text] | last // ""' "$transcript"); then
+        [ -n "$transcript" ] || [ -z "$sid" ] ||
+          transcript=$(find "$HOME/.claude/projects" -name "$sid.jsonl" -print -quit)
+        if [ -n "$transcript" ] && result=$(last_text "$transcript"); then
           echo "session $id ended; its last message:"
           printf '%s\n' "$result"
           finish_session
+          if limit_hit "$result"; then
+            note_limit "$result"
+            return 1
+          fi
+          if [ "$gated" = 1 ] && ! session_done "$transcript"; then
+            echo "session $id ended without running desk_refresh.py done"
+            return 1
+          fi
         else
           echo "session $id ended but its transcript could not be read"
           finish_session
@@ -473,7 +741,7 @@ let
         local h ready i
         h=$(snap_hash)
         printf '%s\n' "$h" >"$state/fast-snapshot"
-        if ! grep -qF ${lib.escapeShellArg fastMarker} "$wt/forever/t52p/desk_refresh.py" 2>/dev/null; then
+        if ! has ${lib.escapeShellArg fastMarker}; then
           echo "fast path: wow-plan main has no fast path yet; the full run sends"
           return 0
         fi
@@ -498,33 +766,184 @@ let
           sleep 2
         done
       }
+      # The alerts replace the fast path once main has them and the store is
+      # seeded.
       maybe_fast() {
-        if [ "$fast" = 1 ] && snapshot_new; then fast_path; fi
+        if [ "$fast" = 1 ] && ! alerts_on && snapshot_new; then fast_path; fi
       }
 
-      if unchanged "$(current_hashes)"; then
+      # The quick table (see "The quick table" above): the SavedVariables'
+      # hash lines, against the last finished run's and the ones the quick
+      # table last ran on (<state dir>/quick-sv). Never stops the full run.
+      sv_lines() { grep -v -e ' TSM region data$' -e ' Battle.net snapshot$' || true; }
+      quick_path() {
+        printf '%s\n' "$1" >"$state/quick-sv"
+        if ! has ${lib.escapeShellArg quickMarker}; then
+          echo "quick table: wow-plan main has no quick table yet; the full run uploads it"
+          return 0
+        fi
+        rm -f "$state/quick/steps.txt"
+        echo "quick table: a game save; desk_refresh.py quick"
+        (cd "$wt" && python3 -I forever/t52p/desk_refresh.py quick) || echo "quick table failed; the full run uploads it"
+        if [ -s "$state/quick/steps.txt" ]; then
+          echo "quick table: a new table; a short session uploads it"
+          run_session "$(cat "$state/quick/steps.txt")" desk-refresh-quick 300 ||
+            echo "quick table: the session failed; the full run uploads the table"
+          rm -f "$state/quick/steps.txt"
+        fi
+      }
+      maybe_quick() {
+        local now
+        [ "$quick" = 1 ] || return 0
+        now=$(current_hashes | sv_lines)
+        [ -n "$now" ] || return 0
+        [ "$now" != "$(sv_lines <"$hashes" 2>/dev/null)" ] || return 0
+        [ "$now" != "$(cat "$state/quick-sv" 2>/dev/null || true)" ] || return 0
+        quick_path "$now"
+      }
+
+      # ── Publishing only (steps v3; see above) ──
+      # An email the alerts got sent that no session has published since
+      # (<state>/sent-unpublished, see run_alerts): the store must get the
+      # alert state. A session's own emails are in what it publishes.
+      email_new() {
+        v3 || return 1
+        [ -s "$state/sent-unpublished" ]
+      }
+      # After a v3 session that finished: the emails listed before it
+      # started are published; those its run's time added stay listed.
+      emails_published() {
+        local left
+        left=$(comm -23 <(sort -u "$state/sent-unpublished" 2>/dev/null || true) \
+          <(sort -u "$state/sent-at-start" 2>/dev/null || true))
+        printf '%s\n' "$left" | sed '/^$/d' >"$state/sent-unpublished.tmp"
+        mv "$state/sent-unpublished.tmp" "$state/sent-unpublished"
+        rm -f "$state/sent-at-start"
+      }
+      # Playing: a WoW Forever client is running (as wow-tsm-sync checks), or
+      # a game save in the last two hours.
+      playing() {
+        local n
+        pgrep -f '_forever_.Wow\.exe' >/dev/null && return 0
+        n=$(svs | xargs -r -d '\n' stat -c %Y 2>/dev/null | sort -n | tail -1) || true
+        [ -n "$n" ] && [ $(($(date +%s) - n)) -lt 7200 ]
+      }
+      # wait_until EPOCH WHY: wait, running the alerts on each new collection.
+      wait_until() {
+        if [ "$(date +%s)" -lt "$1" ]; then
+          echo "publish: $2; waiting until $(date -d "@$1" '+%T')"
+          while [ "$(date +%s)" -lt "$1" ]; do
+            maybe_alerts
+            sleep 2
+          done
+        fi
+        echo "publish: $2"
+      }
+      # gate MARK: whether a session starts now (R1-R4), waiting for the
+      # 10 minutes after a save; fails when the publish is deferred.
+      repass=""
+      gate() {
+        local now last pub
+        now=$(date +%s)
+        last=$(stat -c %Y "$state/session-started" 2>/dev/null || echo 0)
+        pub=$(stat -c %Y "$state/published" 2>/dev/null || echo 0)
+        if [ "$force" = 1 ]; then echo "publish: --force"; return 0; fi
+        if [ "$repass" = retry ]; then echo "publish: again, after a refused write"; return 0; fi
+        if email_new; then echo "publish: an email was sent"; return 0; fi
+        if [ "$(sv_lines <<<"$1")" != "$(sv_lines <"$hashes" 2>/dev/null)" ]; then
+          wait_until $((last + 600)) "a game save (one session every 10 minutes at most)"
+          return 0
+        fi
+        if playing && [ $((now - last)) -ge 1800 ]; then
+          echo "publish: new data while you play"
+          return 0
+        fi
+        if [ $((now - pub)) -ge 10800 ]; then
+          echo "publish: new data, and nothing published for 3 hours"
+          return 0
+        fi
+        if playing; then
+          echo "publish deferred: new data, but a session started $(((now - last) / 60)) minutes ago (every 30 minutes at most while you play)"
+        else
+          echo "publish deferred: new data, last published $(((now - pub) / 60)) minutes ago (every 3 hours when you are not playing)"
+        fi
+        return 1
+      }
+
+      # Desk is the record: the worktree follows main first, so the
+      # exports and tables run main's code (otherwise it stays at the
+      # main of the last Claude session's pass).
+      if grep -qE '"master": *"desk"' "$store/master.json" 2>/dev/null; then
+        prepare_worktree || true
+      fi
+      # Every trigger: the alerts first, Claude or not; or, for a store not
+      # seeded yet, the alerts run that seeds it from the session cache.
+      if alerts_on || seedable; then run_alerts || true; fi
+      # Desk is the record (wow-plan README "Desk is the record"): the
+      # local store's master.json says so, the alerts above made the
+      # exports, the tables and the emails, and no Claude session runs.
+      if grep -qE '"master": *"desk"' "$store/master.json" 2>/dev/null; then
+        echo "desk is the record: the alerts ran; no Claude session"
+        exit 0
+      fi
+      if unchanged "$(current_hashes)" && ! email_new; then
         echo "no source changed since the last refresh"
         exit 0
       fi
       for pass in 1 2 3; do
         rm -f "$state/retry"
         prepare_worktree
+        # A main that gained the alerts since the worktree was last reset.
+        if [ "$alerts_ran" = 0 ] && { alerts_on || seedable; }; then run_alerts || true; fi
         maybe_fast
         settle
         maybe_fast
         mark=$(current_hashes)
-        if [ "$pass" = 1 ] && unchanged "$mark"; then
+        if [ "$pass" = 1 ] && unchanged "$mark" && ! email_new; then
           echo "no source changed since the last refresh"
           exit 0
         fi
+        # Claude's usage limit: the worktree reset, the alerts and the fast
+        # path above still ran; no session, and the sources stay due.
+        if blocked; then
+          echo "Claude is blocked until $(date -d "@$(cat "$blocked_file")" '+%F %T %Z'); no session, the sources stay due"
+          exit 0
+        fi
+        if v3; then
+          gate "$mark" || exit 0
+        else
+          maybe_quick
+        fi
         echo "pass $pass: newest source $(date -d "@$(newest)" '+%F %T')"
-        run_session
+        started=$(date +%s.%N)
+        if ! run_session; then
+          # The sources stay due: their hashes are recorded only after a
+          # session that finished.
+          if blocked; then exit 0; fi
+          echo "the session did not finish; the next trigger tries again"
+          exit 0
+        fi
         printf '%s\n' "$mark" >"$hashes.tmp"
         mv "$hashes.tmp" "$hashes"
-        force=0
+        touch -d "@$started" "$state/published"
+        if v3; then emails_published; fi
+        force=0 repass=""
         if [ -e "$state/retry" ]; then
           rm -f "$state/retry"
+          repass=retry
           echo "the run asked to go again (a refused write); going again with fresh reads"
+        elif v3; then
+          # One repass at most, and only for a save or an email.
+          if [ "$pass" -ge 2 ]; then exit 0; fi
+          if [ "$(current_hashes | sv_lines)" != "$(sv_lines <<<"$mark")" ]; then
+            repass=save
+            echo "a game save during the run; going again"
+          elif email_new; then
+            repass=email
+            echo "an email was sent during the run; going again"
+          else
+            exit 0
+          fi
         elif unchanged "$(current_hashes)"; then
           exit 0
         else
@@ -601,15 +1020,15 @@ in
     };
     Service = {
       Type = "oneshot";
-      ExecStart = "${refresh}/bin/wow-desk-refresh${lib.optionalString (!fastPath) " --no-fast"}";
+      ExecStart = "${refresh}/bin/wow-desk-refresh${lib.optionalString (!fastPath) " --no-fast"}${lib.optionalString (!quickPath) " --no-quick"}";
       Environment = [ "PATH=${path}" ];
       StateDirectory = "wow-desk-refresh";
       NoNewPrivileges = true;
       # At worst three passes of two fast paths (each a short analysis, the
       # 2.5-minute wait for the spool and a 10-minute session), a 15-minute
-      # settle and a 30-minute session, then one more fast path: about 240
-      # minutes.
-      TimeoutStartSec = "250min";
+      # settle, a quick table (a short analysis and a 5-minute session) and a
+      # 30-minute session, then one more fast path: about 260 minutes.
+      TimeoutStartSec = "270min";
     };
   };
 
@@ -650,6 +1069,17 @@ in
     Unit.Description = "Watch the snapshot stamp for the desk refresh";
     Path = {
       PathChanged = "${stateDir}/snapshot";
+      Unit = "wow-desk-refresh.service";
+    };
+    Install.WantedBy = [ "default.target" ];
+  };
+
+  # A new collection in desk's local store (wow-desk-collect.nix): the
+  # alerts run on it, Claude or not.
+  systemd.user.paths.wow-desk-refresh-collected = {
+    Unit.Description = "Watch desk's local store for a new collection, for the desk refresh's alerts";
+    Path = {
+      PathChanged = "${store}/collected";
       Unit = "wow-desk-refresh.service";
     };
     Install.WantedBy = [ "default.target" ];
