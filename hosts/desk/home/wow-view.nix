@@ -39,7 +39,7 @@ let
 
   view = pkgs.writeShellApplication {
     name = "wow-view";
-    runtimeInputs = [ pkgs.coreutils pkgs.git pkgs.tailscale python ];
+    runtimeInputs = [ pkgs.coreutils pkgs.gawk pkgs.getent pkgs.git pkgs.tailscale python ];
     text = ''
       # The WOW_VIEW_* overrides are for the flake check.
       own=''${WOW_VIEW_STATE:-${lib.escapeShellArg stateDir}}
@@ -83,9 +83,23 @@ let
       fi
       [ -e "$store/view_allow.txt" ] || : >"$store/view_allow.txt"
 
+      # The loopback address this host's own name resolves to (on NixOS the
+      # hostname maps to 127.0.0.2), so http://<hostname>:${toString port} works on
+      # the host itself: bound, and allowed like 127.0.0.1 (wow_view.py --local,
+      # once main's copy has it).
+      bind="127.0.0.1" local=()
+      if grep -qF -- '"--local"' "$own/serve/wow_view.py"; then
+        if [ -n "''${WOW_VIEW_LOCAL+x}" ]; then
+          lo=$WOW_VIEW_LOCAL
+        else
+          lo=$(getent ahostsv4 "$(cat /proc/sys/kernel/hostname)" | awk '$1 ~ /^127\./ && $1 != "127.0.0.1" && !n { print $1; n = 1 }') || lo=""
+        fi
+        if [ -n "$lo" ]; then bind="$bind,$lo" local=(--local "$lo"); fi
+      fi
+
       exec python3 -I "$own/serve/wow_view.py" --root "$store" \
         --tracker "$store/pages/tracker.html" --deals-html "$own/serve/deals-index.html" \
-        --port ${toString port} --bind "127.0.0.1,$ip" --allow-file "$store/view_allow.txt"
+        --port ${toString port} --bind "$bind,$ip" "''${local[@]}" --allow-file "$store/view_allow.txt"
     '';
   };
 in

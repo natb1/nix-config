@@ -911,11 +911,11 @@
 
               export HOME=$TMPDIR/home
               export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
-              export WOW_VIEW_STATE=$TMPDIR/own WOW_VIEW_REPO=$TMPDIR/repo WOW_VIEW_STORE=$TMPDIR/store WOW_VIEW_IP=100.64.0.1
+              export WOW_VIEW_STATE=$TMPDIR/own WOW_VIEW_REPO=$TMPDIR/repo WOW_VIEW_STORE=$TMPDIR/store WOW_VIEW_IP=100.64.0.1 WOW_VIEW_LOCAL=127.0.0.2
               export STUB_LOG=$TMPDIR/log
               mkdir -p "$HOME" "$TMPDIR/src/forever/t52p/serve/test" "$TMPDIR/src/forever/t52p/dash"
               cd "$TMPDIR/src"
-              printf 'import os, sys\nopen(os.environ["STUB_LOG"], "a").write(" ".join(sys.argv[1:]) + "\\n")\n' >forever/t52p/serve/wow_view.py
+              printf 'import os, sys\n# "--local"\nopen(os.environ["STUB_LOG"], "a").write(" ".join(sys.argv[1:]) + "\\n")\n' >forever/t52p/serve/wow_view.py
               echo '// shim' >forever/t52p/serve/claude_shim.js
               echo 'x' >forever/t52p/serve/test/fixture.json
               echo '<div></div>' >forever/t52p/dash/index.html
@@ -926,7 +926,7 @@
               cd "$TMPDIR"
               ${script} >"$TMPDIR/out.txt" 2>&1 || fail "the script failed"
               o=$TMPDIR/own/serve s=$TMPDIR/store
-              [ "$(cat "$STUB_LOG")" = "--root $s --tracker $s/pages/tracker.html --deals-html $o/deals-index.html --port 8752 --bind 127.0.0.1,100.64.0.1 --allow-file $s/view_allow.txt" ] ||
+              [ "$(cat "$STUB_LOG")" = "--root $s --tracker $s/pages/tracker.html --deals-html $o/deals-index.html --port 8752 --bind 127.0.0.1,127.0.0.2,100.64.0.1 --local 127.0.0.2 --allow-file $s/view_allow.txt" ] ||
                 fail "wow_view.py arguments: $(cat "$STUB_LOG")"
               [ -f "$o/claude_shim.js" ] && [ ! -e "$o/test" ] && [ ! -e "$o/fixture.json" ] || fail "serve/ was not copied as its own files only"
               [ -e "$s/view_allow.txt" ] || fail "no allow file"
