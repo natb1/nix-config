@@ -25,7 +25,7 @@ writeShellApplication {
       local uid
       uid=$(id -u ${user} 2>/dev/null) || return 0
       runuser -u ${user} -- env DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
-        notify-send -u critical -a wow-mail-spool "Deal email not sent by desk" "$1; the next refresh emails it; journalctl -u wow-mail-spool" \
+        notify-send -u critical -a wow-mail-spool "Email not sent by desk" "$1; the next refresh emails it; journalctl -u wow-mail-spool" \
         >/dev/null 2>&1 || true
     }
 
