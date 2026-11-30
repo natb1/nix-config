@@ -82,8 +82,9 @@ let
   # be the one icloudpd was built with — not pkgs.python3, which moved on to
   # 3.14 while icloudpd stayed on 3.13, and then its modules silently land in
   # the wrong site-packages. Checked at build time, so a nixpkgs bump that
-  # moves icloudpd fails the rebuild rather than the first verification.
-  icloudpdPython = pkgs.python313;
+  # moves icloudpd fails the rebuild rather than the first verification —
+  # as the 2026-11-27 lock did, moving icloudpd 1.34.0 to 3.14.
+  icloudpdPython = pkgs.python314;
   verifyPython = icloudpdPython.withPackages (_: [
     (icloudpdPython.pkgs.toPythonModule pkgs.icloudpd)
   ]);
