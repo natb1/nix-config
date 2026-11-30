@@ -314,19 +314,44 @@
               grep -qF 'state/fast/steps.txt' ${script} || fail "the fast path's session is not started from fast/steps.txt"
               grep -q '^ExecStart=.*--no-fast' "$svc" && fail "the fast path is off"
               grep -qx 'TimeoutStartSec=270min' "$svc" || fail "TimeoutStartSec does not cover the fast path's and the quick table's sessions"
+              # TSM: the downloadTime of the four blocks tsm_region.py reads.
+              grep -qF 'AUCTIONDB_(REGION_SALE|REGION_STAT|NON_COMMODITY_SCAN_STAT|NON_COMMODITY_DATA)' ${script} ||
+                fail "the TSM hash does not cover the four blocks' downloadTime"
+              # The alerts, on every trigger and on a new collection.
+              grep -qF 'python3 -I forever/t52p/desk_refresh.py alerts' ${script} || fail "the script has no alerts"
+              grep -qF 'desk refresh alerts v1' ${script} || fail "the alerts do not check for their marker"
+              grep -q '^PathChanged=.*/\.local/state/wow-store/collected$' ${unit "wow-desk-refresh-collected.path"} ||
+                fail "a new collection does not trigger the refresh"
+              grep -qx 'Unit=wow-desk-refresh.service' ${unit "wow-desk-refresh-collected.path"} || fail "the collection path starts another unit"
+              # Claude blocked, and the poller's finish check.
+              grep -qF 'claude-blocked-until' ${script} || fail "no usage-limit back-off"
+              grep -qF 'desk_refresh\\.py done' ${script} || fail "the poller does not look for desk_refresh.py done"
+              grep -qF 'prepare --steps v3' ${script} || fail "no steps v3 prompt"
+              grep -qF 'desk refresh steps v3' ${script} || fail "steps v3 is not gated on its marker"
 
               # The session's command line, from the built script.
               s=${script}
               grep -qi -e dangerously -e bypassPermissions "$s" && fail "the script can skip permission checks"
-              args=$(grep '^claude_args=(' "$s") || fail "no claude_args line in $s"
               grep -q '"''${claude_args\[@\]}"' "$s" || fail "the session is not started with claude_args"
+              grep -q '"''${claude_args_v3\[@\]}"' "$s" || fail "a steps v3 session is not started with claude_args_v3"
+              # Both command lines: v2's (Gmail, the recipient) and v3's (neither).
+              for v in claude_args claude_args_v3; do
+              args=$(grep "^$v=(" "$s") || fail "no $v line in $s"
               for want in "--bg " "--permission-mode dontAsk " "--setting-sources local " "--settings /nix/store/"; do
-                case " ''${args#claude_args=(}" in *" $want"*) ;; *) fail "the session is not started with $want" ;; esac
+                case " ''${args#"$v"=(}" in *" $want"*) ;; *) fail "$v: the session is not started with $want" ;; esac
               done
 
               # The settings it loads.
               set=$(sed -n "s|.*--settings \(/nix/store/[^ ]*\.json\).*|\1|p" <<<"$args")
-              [ -f "$set" ] || fail "no settings file in claude_args"
+              [ -f "$set" ] || fail "no settings file in $v"
+              if [ "$v" = claude_args_v3 ]; then
+                jq -e '.permissions.allow | index("mcp__claude_ai_Gmail__send_message") | not' "$set" >/dev/null ||
+                  fail "a steps v3 session may send Gmail"
+                grep -q 'email recipient' <<<"$args" && fail "a steps v3 session is told the recipient"
+              else
+                jq -e '.permissions.allow | index("mcp__claude_ai_Gmail__send_message")' "$set" >/dev/null ||
+                  fail "a steps v2 session has no Gmail"
+              fi
               jq -e '.disableBypassPermissionsMode == "disable" and .permissions.defaultMode == "dontAsk"' "$set" >/dev/null ||
                 fail "bypass mode is not disabled"
               jq -e '.permissions.allow | map(select(startswith("Bash("))) ==
@@ -355,6 +380,7 @@
               try 0 '{"tool_name":"Artifact","tool_input":{"url":"u","file_path":"f","asset":true}}'
               try 2 '{"tool_name":"Artifact","tool_input":{"action":"delete","url":"u"}}'
               try 2 '{"tool_name":"Artifact","tool_input":{"action":"delete","url":"u","path":"0123"}}'
+              done
               touch "$out"
             '';
           # The refresh script's control flow, run with stub claude and
@@ -386,9 +412,35 @@
                     for a in "$@"; do [ "$prev" = -n ] && name=$a; prev=$a; done
                     k=$(ls "$STUB/sessions" | wc -l); id=$(printf 'a%x' $((k + 10)))
                     echo 0 >"$STUB/sessions/$id"
-                    echo "session $name" >>"$STUB/log"
+                    v=""
+                    # " v3": the v3 settings (no Gmail); " p3": the v3 prompt.
+                    case "$*" in *settings-v3.json*) v=" v3" ;; esac
+                    case "$*" in *"prepare --steps v3"*) v="$v p3" ;; esac
+                    echo "session $name$v" >>"$STUB/log"
+                    # The session's own run sends an email.
+                    if [ -e "$STUB/session-email" ]; then
+                      mkdir -p "$WOW_DESK_REFRESH_STATE/mail-spool/sent"
+                      echo mail >"$WOW_DESK_REFRESH_STATE/mail-spool/sent/$(date +%s%N)-deal.eml"
+                      rm -f "$STUB/session-email"
+                    fi
                     mkdir -p "$HOME/.claude/projects/p"
-                    echo '{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}' >"$HOME/.claude/projects/p/$id.jsonl"
+                    t="$HOME/.claude/projects/p/$id.jsonl"
+                    # $STUB/session-mode: done (the default), nodone (idle
+                    # without desk_refresh.py done) or limit (the usage limit,
+                    # the text in $STUB/limit-text).
+                    case "$(cat "$STUB/session-mode" 2>/dev/null || echo done)" in
+                      done)
+                        echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"python3 -I forever/t52p/desk_refresh.py done --out W/out"}}]}}' >"$t"
+                        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}' >>"$t"
+                        ;;
+                      nodone) echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Still applying the batches"}]}}' >"$t" ;;
+                      limit) ${pkgs.jq}/bin/jq -cn --arg t "$(cat "$STUB/limit-text")" '{type:"assistant",message:{content:[{type:"text",text:$t}]}}' >"$t" ;;
+                    esac
+                    # A new collection while the session runs.
+                    if [ -e "$STUB/collect-during" ]; then
+                      date +%s%N >"$WOW_DESK_REFRESH_STORE/collected"
+                      rm -f "$STUB/collect-during"
+                    fi
                     echo "backgrounded · $id · $name"
                     ;;
                 esac
@@ -408,6 +460,19 @@
                       steps) mkdir -p "$WOW_DESK_REFRESH_STATE/quick"; echo "upload it" >"$WOW_DESK_REFRESH_STATE/quick/steps.txt" ;;
                     esac
                     ;;
+                  *"desk_refresh.py alerts"*)
+                    # An email root sent: the spool's sent/ gains a file.
+                    if [ -e "$STUB/alerts-email" ]; then
+                      mkdir -p "$WOW_DESK_REFRESH_STATE/mail-spool/sent"
+                      echo mail >"$WOW_DESK_REFRESH_STATE/mail-spool/sent/$(date +%s%N)-deal.eml"
+                      rm -f "$STUB/alerts-email"
+                    fi
+                    # A new collection lands while the alerts run.
+                    if [ -e "$STUB/collect-in-alerts" ]; then
+                      date +%s%N >"$WOW_DESK_REFRESH_STORE/collected"
+                      rm -f "$STUB/collect-in-alerts"
+                    fi
+                    ;;
                 esac
               '';
             in
@@ -416,7 +481,8 @@
               export HOME=$TMPDIR/home XDG_RUNTIME_DIR=$TMPDIR STUB=$TMPDIR/stub
               export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
               export WOW_DESK_REFRESH_STATE=$TMPDIR/state WOW_DESK_REFRESH_REPO=$TMPDIR/repo WOW_DESK_REFRESH_WORKTREE=$TMPDIR/wt
-              export WOW_DESK_REFRESH_ACCOUNTS=$TMPDIR/accounts
+              export WOW_DESK_REFRESH_ACCOUNTS=$TMPDIR/accounts WOW_DESK_REFRESH_STORE=$TMPDIR/store
+              mkdir -p "$WOW_DESK_REFRESH_STORE"
               sv=$WOW_DESK_REFRESH_ACCOUNTS/A/SavedVariables/ForeverPlanLog.lua
               mkdir -p "$HOME" "$STUB/sessions" "$TMPDIR/src/forever/t52p" "$WOW_DESK_REFRESH_STATE" "$(dirname "$sv")"
               echo save0 >"$sv"
@@ -503,6 +569,303 @@
               go steps --no-quick
               grep -q 'desk_refresh.py quick' "$STUB/log" && fail "--no-quick ran quick"
               [ "$(grep -c '^session ' "$STUB/log")" = 1 ] || fail "--no-quick ran no full session"
+
+              # ── The poller, the usage limit and the hashes ──
+              st=$WOW_DESK_REFRESH_STATE
+              # Steps v2: an idle session counts as finished without
+              # desk_refresh.py done (the v2 steps stop without it), and the
+              # hashes are recorded.
+              echo four >"$st/snapshot"
+              echo nodone >"$STUB/session-mode"
+              before=$(cat "$st/source-hashes")
+              go none
+              grep -q 'has not run desk_refresh.py done' "$TMPDIR/out.txt" && fail "a v2 session without done was polled"
+              [ "$(cat "$st/source-hashes")" != "$before" ] || fail "a v2 session without done did not record the hashes"
+              echo done >"$STUB/session-mode"
+
+              # The usage limit: the reset time parsed (two hours on), no
+              # session while it holds, the hashes not recorded.
+              echo five >"$st/snapshot"
+              echo limit >"$STUB/session-mode"
+              printf "You've hit your weekly limit · resets %s (America/New_York)" \
+                "$(TZ=America/New_York TZDIR=${pkgs.tzdata}/share/zoneinfo date -d '+2 hours 5 minutes' '+%b %-d, %-I:%M%P')" >"$STUB/limit-text"
+              before=$(cat "$st/source-hashes")
+              go none
+              grep -q "usage limit is reached" "$TMPDIR/out.txt" || fail "the usage limit was not noticed"
+              b=$(cat "$st/claude-blocked-until") now=$(date +%s)
+              [ "$b" -gt $((now + 6600)) ] && [ "$b" -lt $((now + 8000)) ] || fail "the reset time was not parsed: $b, now $now"
+              [ "$(cat "$st/source-hashes")" = "$before" ] || fail "the hashes were recorded after the usage limit"
+              echo done >"$STUB/session-mode"
+              go none
+              grep -q '^session ' "$STUB/log" && fail "a session started while Claude is blocked"
+              grep -q 'Claude is blocked until' "$TMPDIR/out.txt" || fail "no blocked message"
+              # Blocked, a new snapshot: the fast path still runs (its spooled
+              # Deal emails need no Claude), and still no session.
+              echo five-b >"$st/snapshot"
+              go none
+              grep -q 'desk_refresh.py fast' "$STUB/log" || fail "a new snapshot while Claude is blocked ran no fast path"
+              grep -q '^session ' "$STUB/log" && fail "a session started while Claude is blocked (fast)"
+              # A time-only reset already past today is tomorrow's.
+              rm -f "$st/claude-blocked-until"
+              echo limit >"$STUB/session-mode"
+              printf "You've hit your session limit · resets %s (America/New_York)" \
+                "$(TZ=America/New_York TZDIR=${pkgs.tzdata}/share/zoneinfo date -d '-1 hour' '+%-I:%M%P')" >"$STUB/limit-text"
+              go none
+              b=$(cat "$st/claude-blocked-until") now=$(date +%s)
+              [ "$b" -gt $((now + 79000)) ] && [ "$b" -lt $((now + 86400)) ] || fail "a past time-only reset is not tomorrow's: $b, now $now"
+              # A reset time that does not parse: an hour.
+              rm -f "$st/claude-blocked-until"
+              echo limit >"$STUB/session-mode"
+              printf "You've hit your weekly limit · resets soon" >"$STUB/limit-text"
+              go none
+              b=$(cat "$st/claude-blocked-until") now=$(date +%s)
+              [ "$b" -gt $((now + 3500)) ] && [ "$b" -le $((now + 3600)) ] || fail "an unparsed reset time is not an hour: $b, now $now"
+              echo 0 >"$st/claude-blocked-until"
+              echo done >"$STUB/session-mode"
+              go none
+              [ "$(grep -c '^session desk-refresh-[0-9]' "$STUB/log")" = 1 ] || fail "no session once the block expired"
+
+              # ── The alerts (main gains the alerts marker) ──
+              commit() { printf '%s\n' "$@" >"$TMPDIR/src/forever/t52p/desk_refresh.py"; git -C "$TMPDIR/src" commit -qam "$1"; }
+              commit '# desk refresh steps v2' '# desk refresh fast steps v1' '# desk refresh quick steps v1' '# desk refresh alerts v1'
+              echo six >"$st/snapshot"
+              go none
+              grep -q 'desk_refresh.py alerts' "$STUB/log" || fail "a new snapshot ran no alerts"
+              grep -q 'desk_refresh.py fast' "$STUB/log" && fail "the fast path ran beside the alerts"
+              [ "$(grep -c '^session desk-refresh-[0-9]' "$STUB/log")" = 1 ] || fail "no full session after the alerts"
+              # Every trigger runs the alerts, also with no source changed.
+              go none
+              grep -q 'desk_refresh.py alerts' "$STUB/log" || fail "an unchanged trigger ran no alerts"
+              grep -q '^session ' "$STUB/log" && fail "an unchanged trigger started a session"
+              # A collection while the session runs: the alerts run then.
+              echo seven >"$st/snapshot"
+              touch "$STUB/collect-during"
+              go none
+              [ "$(grep -c 'desk_refresh.py alerts' "$STUB/log")" = 2 ] || fail "a collection during the session ran no alerts"
+              s=$(first '^session ') a=$(grep -n 'desk_refresh.py alerts' "$STUB/log" | tail -1 | cut -d: -f1)
+              [ "$a" -gt "$s" ] || fail "the second alerts did not run during the session"
+              # --no-alerts: the fast path again.
+              echo eight >"$st/snapshot"
+              go none --no-alerts
+              grep -q 'desk_refresh.py alerts' "$STUB/log" && fail "--no-alerts ran the alerts"
+              grep -q 'desk_refresh.py fast' "$STUB/log" || fail "--no-alerts ran no fast path"
+
+              # ── Steps v3: publishing only, coalesced ──
+              commit '# desk refresh steps v2' '# desk refresh steps v3' '# desk refresh fast steps v1' '# desk refresh quick steps v1' '# desk refresh alerts v1'
+              # A game save, the last session an hour ago: a v3 session at once, no quick table.
+              save save5 steps
+              touch -d '-1 hour' "$st/session-started"
+              go none
+              [ "$(grep -c '^session desk-refresh-[0-9]* v3 p3$' "$STUB/log")" = 1 ] || fail "a save ran no v3 session (v3 settings and prompt)"
+              grep -q 'desk_refresh.py quick' "$STUB/log" && fail "steps v3 ran the quick table"
+              # A save 10 minutes after the last session's start: it waits.
+              save save6 none
+              touch -d '-594 seconds' "$st/session-started"
+              go none
+              grep -q 'waiting until' "$TMPDIR/out.txt" || fail "a save within 10 minutes of a session did not wait"
+              [ "$(grep -c '^session ' "$STUB/log")" = 1 ] || fail "the save's session did not follow the wait"
+              # New data only, not playing, published an hour ago: deferred.
+              touch -d '-3 hours' "$sv"
+              touch -d '-1 hour' "$st/session-started" "$st/published"
+              echo nine >"$st/snapshot"
+              before=$(cat "$st/source-hashes")
+              go none
+              grep -q '^session ' "$STUB/log" && fail "a snapshot while not playing started a session within 3 hours"
+              grep -q 'publish deferred' "$TMPDIR/out.txt" || fail "no deferred message"
+              [ "$(cat "$st/source-hashes")" = "$before" ] || fail "a deferred publish recorded the hashes"
+              # A collection that lands during the first alerts, the publish
+              # deferred: the alerts run again before the exit.
+              touch "$STUB/collect-in-alerts"
+              go none
+              grep -q 'publish deferred' "$TMPDIR/out.txt" || fail "no deferred message (collection)"
+              [ "$(grep -c 'desk_refresh.py alerts' "$STUB/log")" = 2 ] || fail "a collection during the alerts got no second alerts run"
+              # ... and once nothing was published for 3 hours: a session.
+              touch -d '-4 hours' "$st/session-started" "$st/published"
+              go none
+              [ "$(grep -c '^session ' "$STUB/log")" = 1 ] || fail "new data did not publish after 3 hours"
+              # Playing (a save 30 minutes ago), the last session 40 minutes ago: a session.
+              touch -d '-30 minutes' "$sv"
+              touch -d '-40 minutes' "$st/session-started" "$st/published"
+              echo ten >"$st/snapshot"
+              go none
+              [ "$(grep -c '^session ' "$STUB/log")" = 1 ] || fail "new data while playing did not publish after 30 minutes"
+              # Playing, the last session 10 minutes ago: deferred.
+              touch -d '-10 minutes' "$st/session-started" "$st/published"
+              echo eleven >"$st/snapshot"
+              go none
+              grep -q '^session ' "$STUB/log" && fail "new data while playing published within 30 minutes"
+              # An email sent by the alerts, nothing else new: a session, once.
+              touch -d '-10 minutes' "$st/session-started" "$st/published"
+              touch "$STUB/alerts-email"
+              go none
+              [ "$(grep -c '^session ' "$STUB/log")" = 1 ] || fail "an email sent did not publish once"
+              grep -q 'an email was sent$' "$TMPDIR/out.txt" || fail "the publish was not for the email"
+              go none
+              grep -q '^session ' "$STUB/log" && fail "an email already published started another session"
+              # The session's own run sends an email: no repass for it.
+              save save7 none
+              touch -d '-1 hour' "$st/session-started"
+              touch "$STUB/session-email"
+              go none
+              [ "$(grep -c '^session ' "$STUB/log")" = 1 ] || fail "a session's own email caused a repass"
+              go none
+              grep -q '^session ' "$STUB/log" && fail "a session's own email started another session"
+              # An idle v3 session that never ran desk_refresh.py done is
+              # polled to its deadline, and its sources stay due.
+              save save8 none
+              touch -d '-1 hour' "$st/session-started"
+              echo nodone >"$STUB/session-mode"
+              before=$(cat "$st/source-hashes")
+              export WOW_DESK_REFRESH_DEADLINE=12
+              go none
+              unset WOW_DESK_REFRESH_DEADLINE
+              grep -q 'has not run desk_refresh.py done' "$TMPDIR/out.txt" || fail "an idle v3 session without done was taken as finished"
+              grep -q 'deadline reached' "$TMPDIR/out.txt" || fail "the v3 session without done was not polled to its deadline"
+              [ "$(cat "$st/source-hashes")" = "$before" ] || fail "the hashes were recorded after a session that did not finish"
+              echo done >"$STUB/session-mode"
+              touch -d '-1 hour' "$st/session-started"
+              go none
+              [ "$(grep -c '^session desk-refresh-[0-9]' "$STUB/log")" = 1 ] || fail "the sources a failed session left were not run again"
+              [ "$(cat "$st/source-hashes")" != "$before" ] || fail "the hashes were not recorded after a finished session"
+              # --no-alerts under v3: the fast path's session keeps Gmail
+              # (not the v3 settings).
+              echo twelve >"$st/snapshot"
+              go steps --no-alerts
+              grep '^session ' "$STUB/log" | head -1 | grep -qx 'session desk-refresh-fast-[0-9]*' ||
+                fail "the fast session under v3 did not get the Gmail settings"
+              touch "$out"
+            '';
+          # desk's Claude-free collection (hosts/desk/home/wow-desk-collect.nix):
+          # three oneshot services with no root, their timers and the snapshot
+          # stamp's path unit, as rendered.
+          wow-desk-collect-unit =
+            let
+              hm = self.nixosConfigurations.desk.config.home-manager.users.n8;
+              unit = n: hm.xdg.configFile."systemd/user/${n}".source;
+            in
+            pkgs.runCommand "wow-desk-collect-unit" { } ''
+              fail() { echo "wow-desk-collect: $*" >&2; exit 1; }
+              for c in snapshot ahl health; do
+                case $c in
+                  snapshot) svc=${unit "wow-desk-collect-snapshot.service"} timer=${unit "wow-desk-collect-snapshot.timer"} ;;
+                  ahl) svc=${unit "wow-desk-collect-ahl.service"} timer=${unit "wow-desk-collect-ahl.timer"} ;;
+                  health) svc=${unit "wow-desk-collect-health.service"} timer=${unit "wow-desk-collect-health.timer"} ;;
+                esac
+                grep -qx 'NoNewPrivileges=true' "$svc" || fail "$c: NoNewPrivileges is not set"
+                grep -qx 'Type=oneshot' "$svc" || fail "$c: not a oneshot"
+                grep -qx "ExecStart=/nix/store/[^ ]*/bin/wow-desk-collect $c" "$svc" || fail "$c: ExecStart does not run wow-desk-collect $c"
+                grep -q '^Environment=PATH=.*/run/wrappers' "$svc" && fail "$c: PATH has /run/wrappers"
+                grep -qx 'WantedBy=timers.target' "$timer" || fail "$c: the timer is not enabled"
+              done
+              grep -qx 'OnCalendar=\*-\*-\* \*:27,42,57:00' ${unit "wow-desk-collect-snapshot.timer"} || fail "the snapshot timer is not at :27, :42, :57"
+              grep -qx 'AccuracySec=30s' ${unit "wow-desk-collect-snapshot.timer"} || fail "the snapshot timer's accuracy is not 30s"
+              grep -qx 'Persistent=true' ${unit "wow-desk-collect-snapshot.timer"} || fail "the snapshot timer is not Persistent"
+              grep -qx 'OnCalendar=\*-\*-\* 00/3:07:00' ${unit "wow-desk-collect-ahl.timer"} || fail "the AHledger timer is not every 3 hours at :07"
+              grep -qx 'TimeoutStartSec=30min' ${unit "wow-desk-collect-ahl.service"} || fail "the AHledger run has no 30-minute timeout"
+              grep -qx 'OnCalendar=\*-\*-\* \*:17:00' ${unit "wow-desk-collect-health.timer"} || fail "the health check is not hourly at :17"
+              p=${unit "wow-desk-collect-snapshot.path"}
+              grep -q '^PathChanged=.*/\.local/state/wow-desk-refresh/snapshot$' "$p" || fail "the snapshot stamp does not start the collection"
+              grep -qx 'Unit=wow-desk-collect-snapshot.service' "$p" || fail "the snapshot path starts another unit"
+              touch "$out"
+            '';
+          # The collection script on a scratch repo: nothing runs until every
+          # script is on main; then each subcommand runs main's
+          # desk_collect.py, copied into the tools dir, with the spec's
+          # arguments. The fake desk_collect.py only logs its arguments.
+          wow-desk-collect-flow =
+            let
+              hm = self.nixosConfigurations.desk.config.home-manager.users.n8;
+              script = nixpkgs.lib.head (nixpkgs.lib.splitString " " (nixpkgs.lib.head (nixpkgs.lib.toList
+                hm.systemd.user.services.wow-desk-collect-snapshot.Service.ExecStart)));
+            in
+            pkgs.runCommand "wow-desk-collect-flow" { nativeBuildInputs = [ pkgs.git ]; } ''
+              fail() { echo "wow-desk-collect flow: $*" >&2; cat "$TMPDIR/out.txt" >&2 || true; exit 1; }
+              export HOME=$TMPDIR/home XDG_RUNTIME_DIR=$TMPDIR
+              export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+              export WOW_DESK_COLLECT_STATE=$TMPDIR/own WOW_DESK_COLLECT_REPO=$TMPDIR/repo WOW_DESK_COLLECT_STORE=$TMPDIR/store
+              export WOW_DESK_COLLECT_BNET=$TMPDIR/bnet WOW_DESK_COLLECT_AHL=$TMPDIR/ahl WOW_DESK_COLLECT_REFRESH=$TMPDIR/refresh
+              export STUB_LOG=$TMPDIR/log
+              mkdir -p "$HOME" "$TMPDIR/src/forever/t52p"
+              cd "$TMPDIR/src"
+              printf 'import os, sys\nopen(os.environ["STUB_LOG"], "a").write(" ".join(sys.argv[1:]) + "\\n")\n' >forever/t52p/desk_collect.py
+              for f in bnet_collect merge_history ahl_collect; do echo "# $f" >"forever/t52p/$f.py"; done
+              git init -q -b main
+              git add -A
+              git commit -qm src
+              git clone -q "$TMPDIR/src" "$TMPDIR/repo"
+              cd "$TMPDIR"
+              run() { : >"$STUB_LOG"; ${script} "$@" >"$TMPDIR/out.txt" 2>&1 || fail "wow-desk-collect $* failed"; }
+
+              # store_mirror.py is not on main yet: nothing runs.
+              run snapshot
+              grep -q 'store_mirror.py is not on wow-plan.s main yet' "$TMPDIR/out.txt" || fail "no 'not on main yet' line"
+              [ ! -s "$STUB_LOG" ] || fail "desk_collect.py ran with a script missing"
+
+              echo '# store_mirror' >"$TMPDIR/src/forever/t52p/store_mirror.py"
+              git -C "$TMPDIR/src" add -A
+              git -C "$TMPDIR/src" commit -qm all
+              t=$TMPDIR/own/tools
+              run snapshot
+              [ "$(cat "$STUB_LOG")" = "snapshot --tools $t --archive-dir $TMPDIR/bnet --root $TMPDIR/store" ] || fail "snapshot: $(cat "$STUB_LOG")"
+              for f in desk_collect bnet_collect store_mirror merge_history ahl_collect; do
+                cmp -s "$t/$f.py" "$TMPDIR/src/forever/t52p/$f.py" || fail "$f.py is not main's copy"
+              done
+              echo '{}' >"$TMPDIR/store/m52.json"
+              run snapshot
+              [ "$(cat "$STUB_LOG")" = "snapshot --tools $t --archive-dir $TMPDIR/bnet --root $TMPDIR/store --m52 $TMPDIR/store/m52.json" ] ||
+                fail "snapshot with m52.json: $(cat "$STUB_LOG")"
+              run ahl
+              [ "$(cat "$STUB_LOG")" = "ahl --tools $t --root $TMPDIR/store --state $TMPDIR/ahl --m52 $TMPDIR/store/m52.json" ] || fail "ahl: $(cat "$STUB_LOG")"
+              run health
+              [ "$(cat "$STUB_LOG")" = "health --root $TMPDIR/store --spool $TMPDIR/refresh/mail-spool --recipient-file $TMPDIR/refresh/recipient" ] ||
+                fail "health: $(cat "$STUB_LOG")"
+              rc=0; ${script} other >/dev/null 2>&1 || rc=$?
+              [ "$rc" = 2 ] || fail "an unknown subcommand did not exit 2"
+              touch "$out"
+            '';
+          # desk's view of the two pages (hosts/desk/home/wow-view.nix): a
+          # long-running user service with no root, on loopback and the
+          # tailnet address only, with no firewall port opened; and its
+          # script run on a scratch repo with a stub server.
+          wow-view-unit =
+            let
+              lib = nixpkgs.lib;
+              c = self.nixosConfigurations.desk.config;
+              hm = c.home-manager.users.n8;
+              svc = hm.xdg.configFile."systemd/user/wow-view.service".source;
+              script = lib.head (lib.splitString " " (lib.head (lib.toList hm.systemd.user.services.wow-view.Service.ExecStart)));
+              fw = c.networking.firewall;
+              ports = fw.allowedTCPPorts ++ lib.concatMap (i: i.allowedTCPPorts or [ ]) (lib.attrValues fw.interfaces);
+            in
+            pkgs.runCommand "wow-view-unit" { nativeBuildInputs = [ pkgs.git ]; } ''
+              fail() { echo "wow-view: $*" >&2; cat "$TMPDIR/out.txt" >&2 2>/dev/null || true; exit 1; }
+              grep -qx 'NoNewPrivileges=true' ${svc} || fail "NoNewPrivileges is not set"
+              grep -qx 'Type=simple' ${svc} || fail "not a simple service"
+              grep -qx 'Restart=on-failure' ${svc} || fail "not restarted on failure"
+              grep -qx 'WantedBy=default.target' ${svc} || fail "not started at login"
+              ${lib.optionalString (builtins.elem 8752 ports) "fail 'the firewall opens 8752'"}
+
+              export HOME=$TMPDIR/home
+              export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+              export WOW_VIEW_STATE=$TMPDIR/own WOW_VIEW_REPO=$TMPDIR/repo WOW_VIEW_STORE=$TMPDIR/store WOW_VIEW_IP=100.64.0.1
+              export STUB_LOG=$TMPDIR/log
+              mkdir -p "$HOME" "$TMPDIR/src/forever/t52p/serve/test" "$TMPDIR/src/forever/t52p/dash"
+              cd "$TMPDIR/src"
+              printf 'import os, sys\nopen(os.environ["STUB_LOG"], "a").write(" ".join(sys.argv[1:]) + "\\n")\n' >forever/t52p/serve/wow_view.py
+              echo '// shim' >forever/t52p/serve/claude_shim.js
+              echo 'x' >forever/t52p/serve/test/fixture.json
+              echo '<div></div>' >forever/t52p/dash/index.html
+              git init -q -b main
+              git add -A
+              git commit -qm src
+              git clone -q "$TMPDIR/src" "$TMPDIR/repo"
+              cd "$TMPDIR"
+              ${script} >"$TMPDIR/out.txt" 2>&1 || fail "the script failed"
+              o=$TMPDIR/own/serve s=$TMPDIR/store
+              [ "$(cat "$STUB_LOG")" = "--root $s --tracker $s/pages/tracker.html --deals-html $o/deals-index.html --port 8752 --bind 127.0.0.1,100.64.0.1 --allow-file $s/view_allow.txt" ] ||
+                fail "wow_view.py arguments: $(cat "$STUB_LOG")"
+              [ -f "$o/claude_shim.js" ] && [ ! -e "$o/test" ] && [ ! -e "$o/fixture.json" ] || fail "serve/ was not copied as its own files only"
+              [ -e "$s/view_allow.txt" ] || fail "no allow file"
               touch "$out"
             '';
           # desk's mail spool (hosts/desk/wow-mail-spool.nix): the sender run
