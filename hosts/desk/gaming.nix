@@ -343,6 +343,15 @@ in
   # GE-Proton in Steam's compatibility tool list too, for non-Steam games.
   programs.steam.extraCompatPackages = [ pkgs.proton-ge-bin ];
 
+  # Razer Tartarus V2 keypad (2026-12-01). Razer Synapse needs Windows kernel
+  # drivers and does not run under Wine or Proton, so these stand in for it:
+  # OpenRazer for its lighting (Polychromatic is the window for it), and
+  # input-remapper for its keys and macros (input-remapper-gtk). The keypad
+  # works as a plain keyboard without either, for binding its keys in game.
+  hardware.openrazer.enable = true;
+  hardware.openrazer.users = [ "n8" ];
+  services.input-remapper.enable = true;
+
   # The subvolume under /srv/games (disko.nix), created on first boot of a
   # generation that has it, as nofail cannot stand in for a missing one:
   # a /srv/games declared before it existed is what dropped desk into
@@ -382,6 +391,7 @@ in
     battlenetAll
     # Its desktop entry, for opening it without Battle.net.
     tsm-app
+    pkgs.polychromatic
     (pkgs.makeDesktopItem {
       name = "battlenet";
       desktopName = "Battle.net";
