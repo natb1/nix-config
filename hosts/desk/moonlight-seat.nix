@@ -132,22 +132,24 @@ let
   # (XRes), and under Proton that is the Wine process itself, in its
   # account's battlenet unit.
   #
-  # - full: one account's WoW, fullscreen.
+  # - full: one account's WoW, fullscreen; its Battle.net window
+  #   (floating, from the sway's config) put in the scratchpad, out of
+  #   sight, while the WoW is up, and shown again when it is not, for its
+  #   Play button.
   # - tile: each account its own half of the screen, by its place on the
-  #   command line, left then right: its WoW floating there at exactly
-  #   tileSize, which battlenet also sets in their Config.wtf, so WoW and
-  #   the sway agree on the size whether or not the other WoW is up (a WoW
-  #   at any other size fights the sway over it and loses the clicks,
-  #   2026-12-02).
-  #
-  # And in both, an account's Battle.net window (floating, from the sway's
-  # config) is put in the scratchpad, out of sight, once its WoW is up, and
-  # shown again when it is not, for its Play button: in tile mode in the
-  # middle of its account's half, and without taking the focus from the
-  # window that has it, the other player's WoW.
+  #   command line, left then right, tiled: the sway decides a tiled
+  #   window's place and size, where a floating one may choose its own, and
+  #   WoW centres its window (both WoWs at 640,11, one over the other,
+  #   2026-12-02). A half holds the account's WoW, or before it is up its
+  #   Battle.net window, which goes to the scratchpad when the WoW comes.
+  #   With one half empty, a gap as wide as a half on that side keeps the
+  #   other at exactly tileSize, which battlenet also sets in the
+  #   Config.wtf: a WoW at any other size fights the sway over it and loses
+  #   the clicks (2026-12-02). A window shown again does not keep the focus
+  #   from the window that had it, the other player's WoW.
   arrange = pkgs.writers.writePython3 "moonlight-seat-arrange" {
     # The store path of swaymsg is longer than a line.
-    flakeIgnore = [ "E501" ];
+    flakeIgnore = [ "E501" "W503" ];
   } ''
     import json
     import subprocess
@@ -156,7 +158,7 @@ let
     SWAYMSG = "${sway}/bin/swaymsg"
     WIDTH, HEIGHT = ${toString width}, ${toString height}
     mode, labels = sys.argv[1], sys.argv[2:]
-    slot = {f"battlenet-{label}.service": i for i, label in enumerate(labels)}
+    units = [f"battlenet-{label}.service" for label in labels]
     half = WIDTH // 2
 
 
@@ -166,13 +168,13 @@ let
                 name = f.read().strip().rsplit("/", 1)[-1]
         except OSError:
             return None
-        return name if name in slot else None
+        return name if name in units else None
 
 
     tree = json.loads(subprocess.run(
         [SWAYMSG, "-t", "get_tree"],
         capture_output=True, check=True, text=True).stdout)
-    windows = []
+    wows, launchers = {}, {}
     focused = None
 
 
@@ -183,49 +185,74 @@ let
             if node.get("focused"):
                 focused = node["id"]
             unit = unit_of(node.get("pid"))
-            if unit:
-                windows.append((node, hidden, unit))
+            if unit and node["name"] == "World of Warcraft":
+                wows[unit] = (node, hidden)
+            elif unit and node["name"] == "Battle.net":
+                launchers.setdefault(unit, []).append((node, hidden))
         for child in node.get("nodes", []) + node.get("floating_nodes", []):
             walk(child, hidden)
 
 
-    def at(node, x, y, w, h):
-        r = node["rect"]
-        return (r["x"], r["y"], r["width"], r["height"]) == (x, y, w, h)
-
-
     walk(tree, False)
-    playing = {u for n, _, u in windows if n["name"] == "World of Warcraft"}
     commands = []
     shown = False
-    for node, hidden, unit in windows:
-        con = f"[con_id={node['id']}]"
-        x = slot[unit] * half
-        if node["name"] == "World of Warcraft":
-            full = node["fullscreen_mode"] != 0
-            if mode == "full" and not full:
-                commands.append(f"{con} fullscreen enable")
-            elif mode == "tile":
-                if full:
-                    commands.append(f"{con} fullscreen disable")
-                if node["type"] != "floating_con" or not at(node, x, 0, half, HEIGHT):
-                    commands.append(
-                        f"{con} floating enable, resize set {half} {HEIGHT},"
-                        f" move position {x} 0")
-        elif node["name"] == "Battle.net":
-            if unit in playing and not hidden:
-                commands.append(f"{con} move scratchpad")
-            elif unit not in playing and hidden:
-                commands.append(f"{con} scratchpad show")
-                shown = True
-                hidden = False
-            if mode == "tile" and not hidden and unit not in playing:
-                r = node["rect"]
-                w, h = min(r["width"], half), min(r["height"], HEIGHT)
-                px, py = x + (half - w) // 2, (HEIGHT - h) // 2
-                if not at(node, px, py, w, h):
-                    commands.append(
-                        f"{con} resize set {w} {h}, move position {px} {py}")
+
+
+    def con(node):
+        return f"[con_id={node['id']}]"
+
+
+    if mode == "full":
+        for unit in units:
+            if unit in wows and wows[unit][0]["fullscreen_mode"] == 0:
+                commands.append(f"{con(wows[unit][0])} fullscreen enable")
+            for node, hidden in launchers.get(unit, []):
+                if unit in wows and not hidden:
+                    commands.append(f"{con(node)} move scratchpad")
+                elif unit not in wows and hidden:
+                    commands.append(f"{con(node)} scratchpad show")
+                    shown = True
+    else:
+        slots = []
+        for unit in units:
+            # Its WoW, else its first Battle.net window; any other of its
+            # windows out of sight.
+            mine = launchers.get(unit, [])
+            node = None
+            if unit in wows:
+                node = wows[unit][0]
+                if node["fullscreen_mode"] != 0:
+                    commands.append(f"{con(node)} fullscreen disable")
+                rest = mine
+            elif mine:
+                node, hidden = mine[0]
+                if hidden:
+                    commands.append(f"{con(node)} scratchpad show")
+                    shown = True
+                rest = mine[1:]
+            else:
+                rest = []
+            for other, hidden in rest:
+                if not hidden:
+                    commands.append(f"{con(other)} move scratchpad")
+            if node is not None and node["type"] == "floating_con":
+                commands.append(f"{con(node)} floating disable")
+            slots.append(node)
+        left = slots[0]
+        right = slots[1] if len(slots) > 1 else None
+        gaps = (0, half) if right is None else (half, 0) if left is None else (0, 0)
+        placed = all(
+            node["type"] == "con" and node["fullscreen_mode"] == 0
+            and (node["rect"]["x"], node["rect"]["width"]) == (x, half)
+            for node, x in ((left, 0), (right, half)) if node is not None)
+        if not placed:
+            commands += [f"gaps left current set {gaps[0]}",
+                         f"gaps right current set {gaps[1]}"]
+        if left is not None and right is not None \
+                and left["type"] == "con" and right["type"] == "con" \
+                and left["rect"]["x"] > right["rect"]["x"]:
+            commands.append(
+                f"{con(left)} swap container with con_id {right['id']}")
     if shown and focused is not None:
         commands.append(f"[con_id={focused}] focus")
     if commands:
