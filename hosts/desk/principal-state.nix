@@ -41,6 +41,11 @@ in
       User = "n8";
       Group = "users";
       UMask = "0077";
+      # A oneshot waits forever by default, and restic waits on this one
+      # (After=, below): a hung copy would hold the backup with it. A normal
+      # run takes seconds, so 15 minutes is far past any real copy; past
+      # it the run is killed, fails and alerts, and restic goes ahead.
+      TimeoutStartSec = "15min";
       # Kept apart from restic, which exits 3 (a failure, and an alert) when
       # a file it listed is gone by the time it reads it, as rsync's renames
       # and --delete do here: the 2026-09-26 false alarm, for staging. Two
@@ -81,7 +86,12 @@ in
       # copy is then what is left. --max-delete: the largest tree is a few
       # thousand entries, so a thousand deletions in one hour is most of it,
       # more like a wipe than work; rsync stops deleting and exits 25, which
-      # fails the run and alerts. Exit 24 (a file vanished mid-copy) is a
+      # fails the run and alerts. It slows a wipe and raises the alarm, but
+      # does not stop it: each hour deletes the next thousand, so the copy
+      # catches up by itself (alerting, no LAST-BACKUP, until it has), and
+      # the daily restic snapshot is the real floor. After a deliberate
+      # cleanup, a run of the rsync line by hand without the limit clears it
+      # at once. Exit 24 (a file vanished mid-copy) is a
       # live session writing; the next hour's run picks it up.
       copy() {
         if [ ! -d "$1" ] || [ -z "$(ls -A "$1")" ]; then

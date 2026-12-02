@@ -75,8 +75,10 @@ in
         "force user" = "n8";
         # The share is for the library. principal/ is session state, not
         # media (hosts/desk/principal-state.nix): hidden, and refused if
-        # asked for. Samba vetoes by name at any depth, and nothing in the
-        # library is named that bare word: its names carry a year or a type.
+        # asked for. Samba vetoes by name at any depth, not by path: an
+        # artist, author, game or channel folder named Principal (any case)
+        # would vanish from this share too, though not from Jellyfin,
+        # Navidrome or Kavita. None is today.
         "veto files" = "/principal/";
       };
       media-staging = {
