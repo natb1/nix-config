@@ -116,11 +116,25 @@ let
     '';
   });
 
+  # An app runs for as long as its account's Battle.net does. Sunshine
+  # starts an app's command only when the app is not already running, and
+  # takes a detached one for running until it is quit in Moonlight: with
+  # Battle.net detached, starting the entry again after quitting Battle.net
+  # only resumed, onto an empty screen (2026-12-02). So the command waits on
+  # the account's unit instead, and the app ends with it.
+  play = pkgs.writeShellScript "moonlight-seat-play" ''
+    /run/current-system/sw/bin/battlenet --account "$1"
+    sleep 2
+    while ${pkgs.systemd}/bin/systemctl --user is-active -q "battlenet-$1.service"; do
+      sleep 5
+    done
+  '';
   apps = pkgs.writeText "sunshine-seat2-apps.json" (builtins.toJSON {
     env = { };
     apps = lib.mapAttrsToList (label: name: {
       name = "WoW (${name})";
-      detached = [ "/run/current-system/sw/bin/battlenet --account ${label}" ];
+      cmd = "${play} ${label}";
+      auto-detach = "false";
     }) accounts;
   });
 
