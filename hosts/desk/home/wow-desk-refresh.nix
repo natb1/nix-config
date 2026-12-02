@@ -24,6 +24,11 @@
 #   names are found at run time, never written here). A character made after
 #   the accounts service last ran is watched from the next login; until then
 #   the refresh still reads its file on any other trigger.
+# - New sales counts (wow-sales-rp.nix's days, compared on each snapshot):
+#   wow-desk-refresh-sales.path; and a move of wow-plan's main (a merge),
+#   checked every 5 minutes: wow-desk-refresh-main.timer. So every figure is
+#   rewritten within minutes of new data or new code (your request of
+#   2026-12-01: no figure stale by an hour).
 # - A new hourly Battle.net auction snapshot: wow-desk-refresh-snapshot.service
 #   runs wow-plan's forever/t52p/snapshot_watch.py, which polls the snapshot
 #   every minute with If-Modified-Since (an unchanged one answers 304, no body)
@@ -255,6 +260,8 @@ let
   # The Claude-free alerts (see "The alerts" above), in place of the fast path.
   alertsMarker = "desk refresh alerts v1";
   store = "${config.home.homeDirectory}/.local/state/wow-store";
+  # wow-sales-rp.nix's daily sales counts, which the alerts export each run
+  salesDays = "${config.home.homeDirectory}/.local/state/wow-sales-rp/days";
   # The fast path (see above); false puts --no-fast on the service's command line.
   fastPath = true;
   fastMarker = "desk refresh fast steps v1";
@@ -384,6 +391,7 @@ let
       repo=''${WOW_DESK_REFRESH_REPO:-${lib.escapeShellArg repo}}
       accounts=''${WOW_DESK_REFRESH_ACCOUNTS:-${lib.escapeShellArg accounts}}
       store=''${WOW_DESK_REFRESH_STORE:-${lib.escapeShellArg store}}
+      sales_days=''${WOW_DESK_REFRESH_SALES_DAYS:-${lib.escapeShellArg salesDays}}
       # The full session's deadline, in seconds.
       full_limit=''${WOW_DESK_REFRESH_DEADLINE:-1800}
       spool="$state/mail-spool"
@@ -568,18 +576,25 @@ let
       # collection they ran on is recorded as handled only after exit 0
       # (desk_refresh.py exits 3 when the alerts stopped or failed), so a
       # stopped run leaves it due. Fails when the alerts did not exit 0.
+      # New sales counts (wow-sales-rp's days, the newest file's mtime)
+      # count as a collection too, kept in <state>/alerts-sales.
+      sales_stamp() {
+        find "$sales_days" -maxdepth 1 -type f -name '*.json' -printf '%T@\n' 2>/dev/null | sort -n | tail -1 || true
+      }
       run_alerts() {
-        local before stamp rc=0
+        local before stamp sstamp rc=0
         local -a lock=()
         [ -z "''${1:-}" ] || lock=(--lock-timeout "$1")
         alerts_ran=1
         stamp=$(cat "$store/collected" 2>/dev/null || true)
+        sstamp=$(sales_stamp)
         before=$(sent_names)
         echo "alerts: desk_refresh.py alerts --tables ''${lock[*]}"
         (cd "$wt" && python3 -I forever/t52p/desk_refresh.py alerts --tables "''${lock[@]}") || rc=$?
         comm -13 <(printf '%s\n' "$before" | sed '/^$/d') <(sent_names) >>"$state/sent-unpublished"
         if [ "$rc" = 0 ]; then
           printf '%s\n' "$stamp" >"$state/alerts-collected"
+          printf '%s\n' "$sstamp" >"$state/alerts-sales"
           alerts_failed_at=0
           return 0
         fi
@@ -588,8 +603,10 @@ let
         return 1
       }
       alerts_due() {
-        alerts_on &&
-          [ "$(cat "$store/collected" 2>/dev/null || true)" != "$(cat "$state/alerts-collected" 2>/dev/null || true)" ]
+        alerts_on && {
+          [ "$(cat "$store/collected" 2>/dev/null || true)" != "$(cat "$state/alerts-collected" 2>/dev/null || true)" ] ||
+            [ "$(sales_stamp)" != "$(cat "$state/alerts-sales" 2>/dev/null || true)" ]
+        }
       }
       # From the polling loops (a session's, the save's wait): a lock wait of
       # 5 seconds at most, so a session's own run holding alert.lock never
@@ -1022,6 +1039,22 @@ let
       done
     '';
   };
+  # wow-desk-refresh-main: fetch main; when it is not the worktree's HEAD,
+  # start the refresh (which resets the worktree and runs the alerts). A
+  # start while one runs is folded into it; if that one reset the worktree
+  # before the merge, the next check starts another.
+  mainWatch = pkgs.writeShellApplication {
+    name = "wow-desk-refresh-main";
+    runtimeInputs = [ pkgs.git pkgs.systemd ];
+    text = ''
+      git -C ${lib.escapeShellArg repo} fetch --quiet origin main || { echo "fetch failed"; exit 0; }
+      want=$(git -C ${lib.escapeShellArg repo} rev-parse origin/main)
+      have=$(git -C ${lib.escapeShellArg worktree} rev-parse HEAD 2>/dev/null || true)
+      [ "$want" != "$have" ] || exit 0
+      echo "main moved to ''${want:0:7} (worktree at ''${have:0:7}); starting the desk refresh"
+      systemctl --user start --no-block wow-desk-refresh.service
+    '';
+  };
 in
 {
   # nodejs: wow-plan's holds_desk.py runs the tracker's engine under node on
@@ -1102,6 +1135,43 @@ in
       Unit = "wow-desk-refresh.service";
     };
     Install.WantedBy = [ "default.target" ];
+  };
+
+  # New sales counts (wow-sales-rp.nix, right after each snapshot): the
+  # sales-based figures (the 7-day bands and averages, the expected sales)
+  # are rewritten at once, not at the next trigger. One that lands while a
+  # refresh runs gets the alerts before it exits (alerts_due).
+  systemd.user.paths.wow-desk-refresh-sales = {
+    Unit.Description = "Watch wow-sales-rp's daily counts for the desk refresh's alerts";
+    Path = {
+      PathChanged = salesDays;
+      Unit = "wow-desk-refresh.service";
+    };
+    Install.WantedBy = [ "default.target" ];
+  };
+
+  # wow-plan's main moved (a merge): the refresh resets its worktree to it
+  # and reruns the alerts, so new or changed figures are written within
+  # 5 minutes of the merge, not at the next data trigger.
+  systemd.user.services.wow-desk-refresh-main = {
+    Unit = {
+      Description = "Start the desk refresh when wow-plan's main moved";
+      RequiresMountsFor = [ "/srv/git" ];
+    };
+    Service = {
+      Type = "oneshot";
+      ExecStart = "${mainWatch}/bin/wow-desk-refresh-main";
+      NoNewPrivileges = true;
+    };
+  };
+
+  systemd.user.timers.wow-desk-refresh-main = {
+    Unit.Description = "Check wow-plan's main every 5 minutes for the desk refresh";
+    Timer = {
+      OnCalendar = "*:0/5";
+      AccuracySec = "30s";
+    };
+    Install.WantedBy = [ "timers.target" ];
   };
 
   systemd.user.paths."wow-desk-refresh-sv@" = {
