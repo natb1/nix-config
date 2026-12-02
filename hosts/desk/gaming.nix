@@ -150,58 +150,70 @@ let
     runtimeInputs = [ pkgs.umu-launcher pkgs.curl pkgs.coreutils pkgs.util-linux pkgs.procps pkgs.systemd pkgs.jq pkgs.gawk pkgs.gnused pkgs.gnugrep ];
     text = ''
       if [ "''${1:-}" != "--account" ] || [ -z "''${2:-}" ]; then
-        echo "usage: battlenet --account <label> [launcher arguments]" >&2
+        echo "usage: battlenet --account <label> [--close | launcher arguments]" >&2
         exit 2
       fi
       account=$2
       shift 2
       unit="battlenet-$account"
 
+      # Closes this account's Battle.net, wherever it is: its WoW first, as
+      # its window's close button would (battlenet-close-wow:
+      # WM_DELETE_WINDOW to the windows of the unit's processes), so that it
+      # saves what a quit saves, the addons' SavedVariables and Config.wtf,
+      # and the unit's watcher copies its logs and starts the history
+      # services. Then the unit, Battle.net with it; and a WoW that has not
+      # closed in 30 s goes with it, unsaved.
+      close_unit() {
+        local unit_env cg display
+        systemctl --user is-active -q "$unit.service" || return 0
+        unit_env=$(systemctl --user show -P Environment "$unit.service" | tr ' ' '\n')
+        cg=$(systemctl --user show -P ControlGroup "$unit.service")
+        if [ -n "$cg" ] && pgrep -i --cgroup "$cg" '^wow[a-z]*\.exe$' >/dev/null; then
+          display=$(sed -n 's/^DISPLAY=//p' <<<"$unit_env" | head -n1)
+          if [ -z "$display" ]; then
+            display=$(systemctl --user show-environment | sed -n 's/^DISPLAY=//p')
+          fi
+          ${lib.getExe closeWow} "$display" "$cg" \
+            || echo "battlenet: could not ask $account's WoW to close on display '$display'" >&2
+          for _ in $(seq 60); do
+            pgrep -i --cgroup "$cg" '^wow[a-z]*\.exe$' >/dev/null || break
+            sleep 0.5
+          done
+          if pgrep -i --cgroup "$cg" '^wow[a-z]*\.exe$' >/dev/null; then
+            echo "battlenet: $account's WoW did not close; stopping it unsaved" >&2
+          else
+            # The watcher looks every 5 s, then copies the logs.
+            sleep 8
+          fi
+        fi
+        systemctl --user stop "$unit.service" || true
+        for _ in $(seq 60); do
+          case $(systemctl --user show -P ActiveState "$unit.service") in
+            active | activating | deactivating | reloading) sleep 0.5 ;;
+            *) break ;;
+          esac
+        done
+      }
+
+      # `battlenet --account <label> --close`: close it, and start nothing.
+      if [ "''${1:-}" = "--close" ]; then
+        close_unit
+        exit 0
+      fi
+
       if [ -z "''${BATTLENET_UNIT:-}" ]; then
         # One account plays on one screen at a time, and the last start
         # wins (2026-12-02): an account's Battle.net running on the other
         # screen, desk's or the headless second seat's (moonlight-seat.nix),
-        # is closed there and opens here instead. The screen is the
-        # BATTLENET_SEAT its unit was started with, none for desk's.
-        #
-        # Its WoW first, as its window's close button would
-        # (battlenet-close-wow: WM_DELETE_WINDOW to the windows of the
-        # unit's processes), so that it saves what a quit saves, the
-        # addons' SavedVariables and Config.wtf, and the unit's watcher
-        # copies its logs and starts the history services. Then the unit,
-        # Battle.net with it; and a WoW that has not closed in 30 s goes
-        # with it, unsaved.
+        # is closed there (close_unit) and opens here instead. The screen is
+        # the BATTLENET_SEAT its unit was started with, none for desk's.
         if systemctl --user is-active -q "$unit.service"; then
-          unit_env=$(systemctl --user show -P Environment "$unit.service" | tr ' ' '\n')
-          running_seat=$(sed -n 's/^BATTLENET_SEAT=//p' <<<"$unit_env" | head -n1)
+          running_seat=$(systemctl --user show -P Environment "$unit.service" \
+            | tr ' ' '\n' | sed -n 's/^BATTLENET_SEAT=//p' | head -n1)
           if [ "$running_seat" != "''${BATTLENET_SEAT:-}" ]; then
             echo "battlenet: $account is on ''${running_seat:-desk}'s screen; closing it there for ''${BATTLENET_SEAT:-desk}'s" >&2
-            cg=$(systemctl --user show -P ControlGroup "$unit.service")
-            if [ -n "$cg" ] && pgrep -i --cgroup "$cg" '^wow[a-z]*\.exe$' >/dev/null; then
-              display=$(sed -n 's/^DISPLAY=//p' <<<"$unit_env" | head -n1)
-              if [ -z "$display" ]; then
-                display=$(systemctl --user show-environment | sed -n 's/^DISPLAY=//p')
-              fi
-              ${lib.getExe closeWow} "$display" "$cg" \
-                || echo "battlenet: could not ask $account's WoW to close on display '$display'" >&2
-              for _ in $(seq 60); do
-                pgrep -i --cgroup "$cg" '^wow[a-z]*\.exe$' >/dev/null || break
-                sleep 0.5
-              done
-              if pgrep -i --cgroup "$cg" '^wow[a-z]*\.exe$' >/dev/null; then
-                echo "battlenet: $account's WoW did not close; stopping it unsaved" >&2
-              else
-                # The watcher looks every 5 s, then copies the logs.
-                sleep 8
-              fi
-            fi
-            systemctl --user stop "$unit.service" || true
-            for _ in $(seq 60); do
-              case $(systemctl --user show -P ActiveState "$unit.service") in
-                active | activating | deactivating | reloading) sleep 0.5 ;;
-                *) break ;;
-              esac
-            done
+            close_unit
           fi
         fi
 
@@ -230,7 +242,7 @@ let
         # manager's, niri's, whatever the shell it was run from has.
         setenv=()
         if [ -n "''${BATTLENET_SEAT:-}" ]; then
-          for v in BATTLENET_SEAT DISPLAY WAYLAND_DISPLAY PULSE_SINK; do
+          for v in BATTLENET_SEAT BATTLENET_WOW_WINDOW DISPLAY WAYLAND_DISPLAY PULSE_SINK; do
             setenv+=("--setenv=$v=''${!v:-}")
           done
         fi
@@ -313,12 +325,14 @@ let
       }
 
       # The second seat's WoW (moonlight-seat.nix) gets a Config.wtf of its
-      # own, so that its window settings and desk's 1708x1424 tile do not
-      # overwrite each other: WoW's `-config <file>` reads and writes that
-      # file in WTF/ instead. It starts as a copy of the shared one, and is
-      # set to windowed fullscreen at every start, which fills the seat's
-      # screen; a plain window there fights the sway over its size and
-      # loses the clicks (2026-12-02). Battle.net passes the argument from
+      # own, one per BATTLENET_SEAT, so that its window settings and desk's
+      # 1708x1424 tile do not overwrite each other: WoW's `-config <file>`
+      # reads and writes that file in WTF/ instead. It starts as a copy of
+      # the shared one, and its window is set at every start: windowed
+      # fullscreen for one account on the seat, or the size of its half of
+      # the screen for both (BATTLENET_WOW_WINDOW). A window of any other
+      # size there fights the sway over it and loses the clicks
+      # (2026-12-02). Battle.net passes the argument from
       # its own config, per game (wowf, WoW Forever; wow_classic_era), which
       # this prefix's Battle.net reads at start and both seats share; so it
       # is set on every start for the seat, and taken out again on every
@@ -328,13 +342,24 @@ let
       if [ -n "''${BATTLENET_SEAT:-}" ]; then
         seat_wtf="Config-$BATTLENET_SEAT.wtf"
         seat_args="-config $seat_wtf"
+        set_cvar() { # <file> <name> <value>
+          # WoW writes some names capitalised differently (GxMaximize).
+          if grep -qi "^SET $2 " "$1"; then
+            sed -i "s/^SET $2 .*/SET $2 \"$3\"/I" "$1"
+          else
+            echo "SET $2 \"$3\"" >>"$1"
+          fi
+        }
         for wtf in "$wow_shared"/_*_/WTF; do
           [ -f "$wtf/Config.wtf" ] || continue
           [ -f "$wtf/$seat_wtf" ] || cp "$wtf/Config.wtf" "$wtf/$seat_wtf"
-          if grep -q '^SET gxMaximize ' "$wtf/$seat_wtf"; then
-            sed -i 's/^SET gxMaximize .*/SET gxMaximize "1"/' "$wtf/$seat_wtf"
+          # BATTLENET_WOW_WINDOW, a window of that size, for a seat whose
+          # WoWs share the screen; otherwise windowed fullscreen.
+          if [ -n "''${BATTLENET_WOW_WINDOW:-}" ]; then
+            set_cvar "$wtf/$seat_wtf" gxMaximize 0
+            set_cvar "$wtf/$seat_wtf" GxWindowedResolution "$BATTLENET_WOW_WINDOW"
           else
-            echo 'SET gxMaximize "1"' >>"$wtf/$seat_wtf"
+            set_cvar "$wtf/$seat_wtf" gxMaximize 1
           fi
         done
       fi
