@@ -316,7 +316,23 @@ let
 
   # Run by the sway, so it has the sway's WAYLAND_DISPLAY and DISPLAY, as a
   # unit of its own that ends with the seat.
+  #
+  # A transient unit keeps the environment it was made with, and a restart
+  # of it (Restart=on-failure) keeps that too. So each sway first stops and
+  # waits out any sunshine-seat2 left from the sway before it, then makes
+  # its own: on 2026-12-02 a switch started the seat and a restart replaced
+  # it two seconds later, the first sway's Sunshine outlived it and kept
+  # restarting on its dead display, the new sway's was refused for the name
+  # ("already loaded"), and Moonlight got error 503 (no display) until the
+  # unit was cleared by hand.
   startSunshine = pkgs.writeShellScript "sunshine-seat2-start" ''
+    systemctl=${pkgs.systemd}/bin/systemctl
+    $systemctl --user stop sunshine-seat2.service 2>/dev/null
+    $systemctl --user reset-failed sunshine-seat2.service 2>/dev/null
+    for _ in $(${pkgs.coreutils}/bin/seq 40); do
+      [ "$($systemctl --user show -P LoadState sunshine-seat2.service)" = not-found ] && break
+      ${pkgs.coreutils}/bin/sleep 0.25
+    done
     exec ${pkgs.systemd}/bin/systemd-run --user --quiet --collect \
       --unit=sunshine-seat2 --description="Sunshine for the second seat" \
       -p BindsTo=moonlight-seat.service -p After=moonlight-seat.service \
