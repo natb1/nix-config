@@ -1,6 +1,6 @@
 # wow-sales-rp: an hourly collector of auction-house sales for the private
-# wow-plan repo (/srv/git/wow-plan, README.md "RP Horde's sales"). A few
-# minutes after each hourly Battle.net auction snapshot, it runs that repo's
+# wow-plan repo (/srv/git/wow-plan, README.md "RP Horde's sales"). On each new
+# hourly Battle.net auction snapshot (and on a fallback timer), it runs that repo's
 # collector (forever/t52p/sales_rp.py, "collect"), taken from origin/main, which
 # compares the snapshot with the previous one and keeps daily counts. What it
 # measures, and every number, stays in the state directory and the private
@@ -65,8 +65,21 @@ in
     };
   };
 
-  # The snapshot changes about 25 minutes past each hour; the later runs catch
-  # a late one (a snapshot already seen does nothing).
+  # A new snapshot (the desk refresh's snapshot watcher rewrites this stamp,
+  # wow-desk-refresh.nix): the sales are compared at once, so the desk
+  # refresh (which watches the days directory) rewrites the sales-based
+  # figures within minutes of the snapshot.
+  systemd.user.paths.wow-sales-rp = {
+    Unit.Description = "Watch the snapshot stamp for the sales collector";
+    Path = {
+      PathChanged = "${config.home.homeDirectory}/.local/state/wow-desk-refresh/snapshot";
+      Unit = "wow-sales-rp.service";
+    };
+    Install.WantedBy = [ "default.target" ];
+  };
+
+  # The fallback: the snapshot lands at varying minutes past each hour; these
+  # runs catch one the stamp missed (a snapshot already seen does nothing).
   systemd.user.timers.wow-sales-rp = {
     Unit.Description = "Collect auction sales after each hourly snapshot";
     Timer = {

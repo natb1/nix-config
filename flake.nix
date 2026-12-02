@@ -326,6 +326,13 @@
               grep -q '^PathChanged=.*/\.local/state/wow-store/collected$' ${unit "wow-desk-refresh-collected.path"} ||
                 fail "a new collection does not trigger the refresh"
               grep -qx 'Unit=wow-desk-refresh.service' ${unit "wow-desk-refresh-collected.path"} || fail "the collection path starts another unit"
+              grep -q '^PathChanged=.*/\.local/state/wow-sales-rp/days$' ${unit "wow-desk-refresh-sales.path"} ||
+                fail "new sales counts do not trigger the refresh"
+              grep -qx 'Unit=wow-desk-refresh.service' ${unit "wow-desk-refresh-sales.path"} || fail "the sales path starts another unit"
+              grep -qx 'OnCalendar=\*:0/5' ${unit "wow-desk-refresh-main.timer"} || fail "main is not checked every 5 minutes"
+              grep -qx 'NoNewPrivileges=true' ${unit "wow-desk-refresh-main.service"} || fail "the main check has no NoNewPrivileges"
+              grep -q '^PathChanged=.*/\.local/state/wow-desk-refresh/snapshot$' ${unit "wow-sales-rp.path"} ||
+                fail "a new snapshot does not start the sales collector"
               # Claude blocked, and the poller's finish check.
               grep -qF 'claude-blocked-until' ${script} || fail "no usage-limit back-off"
               grep -qF 'desk_refresh\\.py done' ${script} || fail "the poller does not look for desk_refresh.py done"
@@ -470,6 +477,11 @@
                       echo mail >"$WOW_DESK_REFRESH_STATE/mail-spool/sent/$(date +%s%N)-deal.eml"
                       rm -f "$STUB/alerts-email"
                     fi
+                    # New sales counts land while the alerts run.
+                    if [ -e "$STUB/sales-in-alerts" ]; then
+                      echo day >"$WOW_DESK_REFRESH_SALES_DAYS/$(date +%s%N).json"
+                      rm -f "$STUB/sales-in-alerts"
+                    fi
                     # A new collection lands while the alerts run.
                     if [ -e "$STUB/collect-in-alerts" ]; then
                       date +%s%N >"$WOW_DESK_REFRESH_STORE/collected"
@@ -501,7 +513,8 @@
               export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
               export WOW_DESK_REFRESH_STATE=$TMPDIR/state WOW_DESK_REFRESH_REPO=$TMPDIR/repo WOW_DESK_REFRESH_WORKTREE=$TMPDIR/wt
               export WOW_DESK_REFRESH_ACCOUNTS=$TMPDIR/accounts WOW_DESK_REFRESH_STORE=$TMPDIR/store
-              mkdir -p "$WOW_DESK_REFRESH_STORE"
+              export WOW_DESK_REFRESH_SALES_DAYS=$TMPDIR/sales-days
+              mkdir -p "$WOW_DESK_REFRESH_STORE" "$WOW_DESK_REFRESH_SALES_DAYS"
               sv=$WOW_DESK_REFRESH_ACCOUNTS/A/SavedVariables/ForeverPlanLog.lua
               mkdir -p "$HOME" "$STUB/sessions" "$TMPDIR/src/forever/t52p" "$WOW_DESK_REFRESH_STATE" "$(dirname "$sv")"
               echo save0 >"$sv"
@@ -695,6 +708,13 @@
               go none
               [ "$(grep -c 'desk_refresh.py alerts' "$STUB/log")" = 1 ] || fail "not one alerts run once they succeed"
               cmp -s "$WOW_DESK_REFRESH_STORE/collected" "$st/alerts-collected" || fail "alerts that exited 0 did not mark the collection handled"
+              # New sales counts while the alerts run count as a collection:
+              # the alerts run again before the exit, and then they are handled.
+              touch "$STUB/sales-in-alerts"
+              go none
+              [ "$(grep -c 'desk_refresh.py alerts' "$STUB/log")" = 2 ] || fail "new sales counts during the alerts ran no second alerts"
+              go none
+              [ "$(grep -c 'desk_refresh.py alerts' "$STUB/log")" = 1 ] || fail "handled sales counts ran the alerts again"
               # --no-alerts: the fast path again.
               echo eight >"$st/snapshot"
               go none --no-alerts
