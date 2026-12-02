@@ -122,9 +122,19 @@ let
           echo "battlenet: $account already running (journalctl --user -fu $unit)" >&2
           exit 0
         fi
+        # Started for the headless second seat (moonlight-seat.nix, which
+        # sets BATTLENET_SEAT): that seat's display and sound output, which
+        # the user manager does not have. Any other start gets the user
+        # manager's, niri's, whatever the shell it was run from has.
+        setenv=()
+        if [ -n "''${BATTLENET_SEAT:-}" ]; then
+          for v in BATTLENET_SEAT DISPLAY WAYLAND_DISPLAY PULSE_SINK; do
+            setenv+=("--setenv=$v=''${!v:-}")
+          done
+        fi
         exec systemd-run --user --quiet --collect --unit="$unit" \
           --description="Battle.net ($account)" --setenv=BATTLENET_UNIT=1 \
-          "$0" --account "$account" "$@"
+          "''${setenv[@]}" "$0" --account "$account" "$@"
       fi
 
       # Unmounted, /srv/games is a directory on the root: a fresh install
@@ -203,8 +213,10 @@ let
       if [ -e "$launcher" ]; then
         # The TSM app beside the launcher, in the same unit, so it stops when
         # this Battle.net does. Unless one is already open, from the app menu
-        # or the other account's.
-        if ! pgrep -u "$(id -u)" -f '/tradeskillmaster( |$)' >/dev/null; then
+        # or the other account's, or this is the second seat's, whose
+        # player has no use for it on their screen.
+        if [ -z "''${BATTLENET_SEAT:-}" ] \
+          && ! pgrep -u "$(id -u)" -f '/tradeskillmaster( |$)' >/dev/null; then
           ${pkgs.lib.getExe tsm-app} &
         fi
         # By process name, any case, Wow.exe, WoWClassic.exe, …, in this

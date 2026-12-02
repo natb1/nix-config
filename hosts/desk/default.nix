@@ -20,6 +20,7 @@
     ./desktop.nix
     ./gaming.nix
     ./streaming.nix
+    ./moonlight-seat.nix
     ./tsm-history.nix
     ./gdrive.nix
     ./media.nix

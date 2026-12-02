@@ -137,6 +137,14 @@ short name `desk` works everywhere through MagicDNS.
    shows a PIN, and enter it under **PIN**. Check: Moonlight lists
    **Desktop** and **Battle.net** under `desk`, and **Desktop** shows the
    screen.
+   **The second seat** (two players at once,
+   [`hosts/desk/moonlight-seat.nix`](hosts/desk/moonlight-seat.nix)) is a
+   Sunshine of its own, with its own login and pairings: the same at
+   `https://localhost:49990` (tunnel port 49990), and the host
+   `desk:49989` in Moonlight. Check: Moonlight lists **WoW (Lindsey)** and
+   **WoW (Nate)** under it, and `udevadm info -q property
+   /dev/input/eventN | grep ID_SEAT` reads `seat-moonlight` for each of the
+   `Moonlight seat2 …` devices in `/proc/bus/input/devices` while it runs.
 9. The rest (Google Drive, iCloud Photos, the restic backup) have their own
    steps in [State this repo does not manage](#state-this-repo-does-not-manage).
 
@@ -183,6 +191,11 @@ shows `brother` enabled and default.
    for remote desktop instead of games** off, so WoW's mouselook works.
    Start **Battle.net** to open both accounts' launchers, or **Desktop** if
    they are running.
+   To play alongside someone at desk, add the host `desk:49989` too (the
+   second seat, desk step 8) and pair it the same way; it streams a screen
+   of its own, 2560x1600, so ask for that resolution. At desk, start only
+   the account played there (`battlenet --account <label>`, not Mod+D's
+   entry, which starts both); from the Mac, the other's **WoW (…)** entry.
 
 ### iPhone (once)
 
@@ -407,7 +420,8 @@ These are provisioned by hand and a clean rebuild will not recreate them:
 - `desk`'s Sunshine login and paired clients (`hosts/desk/streaming.nix`),
   in `~/.config/sunshine` (`sunshine_state.json`, and the host's key and
   certificate under `credentials/`). Lost, the login is made again and every
-  client re-paired.
+  client re-paired. The second seat's Sunshine (`hosts/desk/moonlight-seat.nix`)
+  keeps the same in `~/.config/sunshine-seat2/sunshine`.
 - `desk`'s Jellyfin and Kavita accounts and libraries
   (`hosts/desk/jellyfin.nix`, `hosts/desk/kavita.nix`): the admin of each is
   created on its first visit (`http://desk:8096`, `http://desk:5000`), and the
