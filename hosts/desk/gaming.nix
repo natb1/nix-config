@@ -210,6 +210,41 @@ let
         done
       }
 
+      # The second seat's WoW (moonlight-seat.nix) gets a Config.wtf of its
+      # own, so that its window settings and desk's 1708x1424 tile do not
+      # overwrite each other: WoW's `-config <file>` reads and writes that
+      # file in WTF/ instead. It starts as a copy of the shared one, and is
+      # set to windowed fullscreen at every start, which fills the seat's
+      # screen; a plain window there fights the sway over its size and
+      # loses the clicks (2026-12-02). Battle.net passes the argument from
+      # its own config, per game (wowf, WoW Forever; wow_classic_era), which
+      # this prefix's Battle.net reads at start and both seats share; so it
+      # is set on every start for the seat, and taken out again on every
+      # other start. Battle.net rewrites the file when it exits, and is not
+      # running here: one per account, and this is the account's unit.
+      seat_args=""
+      if [ -n "''${BATTLENET_SEAT:-}" ]; then
+        seat_wtf="Config-$BATTLENET_SEAT.wtf"
+        seat_args="-config $seat_wtf"
+        for wtf in "$wow_shared"/_*_/WTF; do
+          [ -f "$wtf/Config.wtf" ] || continue
+          [ -f "$wtf/$seat_wtf" ] || cp "$wtf/Config.wtf" "$wtf/$seat_wtf"
+          if grep -q '^SET gxMaximize ' "$wtf/$seat_wtf"; then
+            sed -i 's/^SET gxMaximize .*/SET gxMaximize "1"/' "$wtf/$seat_wtf"
+          else
+            echo 'SET gxMaximize "1"' >>"$wtf/$seat_wtf"
+          fi
+        done
+      fi
+      if [ -e "$config" ]; then
+        jq --arg args "$seat_args" '
+          reduce ("wowf", "wow_classic_era") as $g (.;
+            if $args != "" then .Games[$g].AdditionalLaunchArguments = $args
+            elif ((.Games[$g].AdditionalLaunchArguments? // "") | startswith("-config Config-"))
+            then del(.Games[$g].AdditionalLaunchArguments)
+            else . end)' "$config" >"$config.new" && mv "$config.new" "$config"
+      fi
+
       if [ -e "$launcher" ]; then
         # The TSM app beside the launcher, in the same unit, so it stops when
         # this Battle.net does. Unless one is already open, from the app menu
