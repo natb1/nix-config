@@ -217,7 +217,9 @@
               parse = r: lib.splitString " " r;
               under = r: let f = parse r; in builtins.length f > 2
                 && builtins.elem (builtins.elemAt f 0) [ "d" "z" "Z" ]
-                && lib.hasPrefix "/srv/media" (builtins.elemAt f 1);
+                && lib.hasPrefix "/srv/media" (builtins.elemAt f 1)
+                # Private to n8 and outside media-acl (principal-state.nix).
+                && builtins.elemAt f 1 != "/srv/media/principal";
               groupWrite = r:
                 let m = builtins.elemAt (parse r) 2; in
                 m == "-" || builtins.elem

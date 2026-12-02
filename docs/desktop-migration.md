@@ -3564,6 +3564,17 @@ each file's own metadata instead.
   youtube/<channel>/<YYYY-MM-DD> - <title> [<video id>].<ext>
 ```
 
+Not the library, and never filed into: `/srv/media/principal/`, private to n8
+(0700, outside media-acl, stripped of any inherited ACL on each run, hidden
+from the `media` share), a copy of the working state of Claude
+sessions that an hourly timer refreshes so the restic backup of `/srv/media`
+carries it offsite ([`hosts/desk/principal-state.nix`](../hosts/desk/principal-state.nix)).
+The share's veto is by name at any depth, so a library folder named
+`principal` (any case) would be hidden from the share too. A run that would
+delete over a thousand entries (`--max-delete`) fails and alerts, and the
+copy catches up a thousand an hour; after a deliberate cleanup, a hand run of
+the rsync line without the limit clears it at once.
+
 The video half is the naming Jellyfin, Plex, Kodi and Infuse all parse without
 per-file hints, which keeps the choice of player open — Infuse on the iPhone
 reads the SMB share as it stands. Names stay SMB-safe for the Windows clients:

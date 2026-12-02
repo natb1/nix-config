@@ -33,9 +33,10 @@
 # fixes at the next boot (or `systemctl restart media-acl`); until then the
 # group can still read the file, and move it, which needs only the folder.
 #
-# One exception: /srv/media/immich, the phones' photos, which only Immich
+# Two exceptions: /srv/media/immich, the phones' photos, which only Immich
 # writes (hosts/desk/immich.nix). media-acl leaves it out, and Immich strips
-# what it inherited.
+# what it inherited. And /srv/media/principal, n8's private copy of Claude
+# sessions' working state (hosts/desk/principal-state.nix), not media.
 
 { pkgs, ... }:
 
@@ -95,8 +96,11 @@ in
     };
     # A default ACL is for folders only (setfacl -R skipped files quietly; one
     # at a time, setfacl fails on them), and links are left alone, as -R did.
+    # principal: n8's alone, and its own script strips any ACL from it
+    # (principal-state.nix); the group has no business there.
     script = ''
-      ${pkgs.findutils}/bin/find ${toString shared} -path /srv/media/immich -prune \
+      ${pkgs.findutils}/bin/find ${toString shared} \
+        \( -path /srv/media/immich -o -path /srv/media/principal \) -prune \
         -o -type d -exec ${pkgs.acl}/bin/setfacl -m g:media:rwX,d:g:media:rwX {} + \
         -o ! -type l -exec ${pkgs.acl}/bin/setfacl -m g:media:rwX {} +
     '';
