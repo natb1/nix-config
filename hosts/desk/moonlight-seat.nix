@@ -52,11 +52,11 @@
 #   at 49984 (port 49989), off streaming.nix's 47984-48010; tailnet-only
 #   like that one.
 #
-# Playing: at desk, start only your own account (`battlenet --account
-# nate`, not Mod+D's both). In Moonlight on the Mac, add the host
-# `desk:49989` and pair it (README), then start the other account's entry.
-# One account is one Battle.net: one running on desk's screen is left
-# there, and the entry for it does nothing, so close it at desk first.
+# Playing: at desk, start only your own account from Mod+D ("Battle.net
+# (Nate)", not "(all)", which starts both). In Moonlight on the Mac, add
+# the host `desk:49989` and pair it (README), then start the other
+# account's entry. One account is one Battle.net, on one screen: starting
+# it on either screen closes it on the other (battlenet, gaming.nix).
 #
 # Both WoWs share /srv/games/wow and its WTF/Config.wtf, as when
 # multiboxing: graphics settings changed on one are what the other starts
@@ -125,7 +125,12 @@ let
   play = pkgs.writeShellScript "moonlight-seat-play" ''
     /run/current-system/sw/bin/battlenet --account "$1"
     sleep 2
-    while ${pkgs.systemd}/bin/systemctl --user is-active -q "battlenet-$1.service"; do
+    # Until the unit is gone or is no longer this seat's: started from
+    # desk's screen, battlenet closes this one and starts a unit of the same
+    # name there, sooner than one look here to the next.
+    while ${pkgs.systemd}/bin/systemctl --user is-active -q "battlenet-$1.service" \
+      && ${pkgs.systemd}/bin/systemctl --user show -P Environment "battlenet-$1.service" \
+        | ${pkgs.gnugrep}/bin/grep -qw "BATTLENET_SEAT=moonlight"; do
       sleep 5
     done
   '';

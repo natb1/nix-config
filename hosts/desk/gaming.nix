@@ -92,6 +92,59 @@ let
     nate = "Nate";
     lindsey = "Lindsey";
   };
+  # `battlenet-close-wow <display> <cgroup>`: asks the WoW windows on an X
+  # display whose processes are in a cgroup (one account's battlenet unit)
+  # to close, the way a window's close button does. Under Proton each
+  # window's _NET_WM_PID is the Wine process's own pid, so its cgroup tells
+  # whose it is, even with both accounts' windows on one display.
+  closeWow = pkgs.writers.writePython3Bin "battlenet-close-wow" {
+    libraries = [ pkgs.python3Packages.xlib ];
+  } ''
+    import sys
+    from Xlib import X, display
+    from Xlib.protocol import event
+
+    disp, cgroup = sys.argv[1], sys.argv[2]
+    d = display.Display(disp)
+    PID = d.intern_atom("_NET_WM_PID")
+    NAME = d.intern_atom("_NET_WM_NAME")
+    UTF8 = d.intern_atom("UTF8_STRING")
+    PROTOCOLS = d.intern_atom("WM_PROTOCOLS")
+    DELETE = d.intern_atom("WM_DELETE_WINDOW")
+
+
+    def cgroup_of(pid):
+        try:
+            with open(f"/proc/{pid}/cgroup") as f:
+                return f.read().strip().split("::")[-1]
+        except OSError:
+            return None
+
+
+    def walk(w):
+        try:
+            children = w.query_tree().children
+        except Exception:
+            return
+        for c in children:
+            try:
+                pid = c.get_full_property(PID, X.AnyPropertyType)
+                name = c.get_full_property(NAME, UTF8)
+                if pid and name and name.value.decode() == "World of Warcraft" \
+                        and cgroup_of(pid.value[0]) == cgroup:
+                    ev = event.ClientMessage(
+                        window=c, client_type=PROTOCOLS,
+                        data=(32, [DELETE, X.CurrentTime, 0, 0, 0]))
+                    c.send_event(ev)
+                    print(f"battlenet-close-wow: asked {hex(c.id)} to close")
+            except Exception:
+                pass
+            walk(c)
+
+
+    walk(d.screen().root)
+    d.sync()
+  '';
   battlenet = pkgs.writeShellApplication {
     name = "battlenet";
     runtimeInputs = [ pkgs.umu-launcher pkgs.curl pkgs.coreutils pkgs.util-linux pkgs.procps pkgs.systemd pkgs.jq pkgs.gawk pkgs.gnused pkgs.gnugrep ];
@@ -105,13 +158,62 @@ let
       unit="battlenet-$account"
 
       if [ -z "''${BATTLENET_UNIT:-}" ]; then
+        # One account plays on one screen at a time, and the last start
+        # wins (2026-12-02): an account's Battle.net running on the other
+        # screen, desk's or the headless second seat's (moonlight-seat.nix),
+        # is closed there and opens here instead. The screen is the
+        # BATTLENET_SEAT its unit was started with, none for desk's.
+        #
+        # Its WoW first, as its window's close button would
+        # (battlenet-close-wow: WM_DELETE_WINDOW to the windows of the
+        # unit's processes), so that it saves what a quit saves, the
+        # addons' SavedVariables and Config.wtf, and the unit's watcher
+        # copies its logs and starts the history services. Then the unit,
+        # Battle.net with it; and a WoW that has not closed in 30 s goes
+        # with it, unsaved.
+        if systemctl --user is-active -q "$unit.service"; then
+          unit_env=$(systemctl --user show -P Environment "$unit.service" | tr ' ' '\n')
+          running_seat=$(sed -n 's/^BATTLENET_SEAT=//p' <<<"$unit_env" | head -n1)
+          if [ "$running_seat" != "''${BATTLENET_SEAT:-}" ]; then
+            echo "battlenet: $account is on ''${running_seat:-desk}'s screen; closing it there for ''${BATTLENET_SEAT:-desk}'s" >&2
+            cg=$(systemctl --user show -P ControlGroup "$unit.service")
+            if [ -n "$cg" ] && pgrep -i --cgroup "$cg" '^wow[a-z]*\.exe$' >/dev/null; then
+              display=$(sed -n 's/^DISPLAY=//p' <<<"$unit_env" | head -n1)
+              if [ -z "$display" ]; then
+                display=$(systemctl --user show-environment | sed -n 's/^DISPLAY=//p')
+              fi
+              ${lib.getExe closeWow} "$display" "$cg" \
+                || echo "battlenet: could not ask $account's WoW to close on display '$display'" >&2
+              for _ in $(seq 60); do
+                pgrep -i --cgroup "$cg" '^wow[a-z]*\.exe$' >/dev/null || break
+                sleep 0.5
+              done
+              if pgrep -i --cgroup "$cg" '^wow[a-z]*\.exe$' >/dev/null; then
+                echo "battlenet: $account's WoW did not close; stopping it unsaved" >&2
+              else
+                # The watcher looks every 5 s, then copies the logs.
+                sleep 8
+              fi
+            fi
+            systemctl --user stop "$unit.service" || true
+            for _ in $(seq 60); do
+              case $(systemctl --user show -P ActiveState "$unit.service") in
+                active | activating | deactivating | reloading) sleep 0.5 ;;
+                *) break ;;
+              esac
+            done
+          fi
+        fi
+
         # A Battle.net just closed leaves its unit active for ten seconds or
         # so while Wine shuts down; started again in that time (2026-11-27),
         # it was taken for one still running and nothing opened. So with no
         # Battle.net process left in the unit, wait for the unit to stop.
         if systemctl --user is-active -q "$unit.service"; then
           cg=$(systemctl --user show -P ControlGroup "$unit.service")
-          if ! pgrep -i --cgroup "$cg" '^battle\.net' >/dev/null; then
+          # By command line: Battle.net.exe's process name is its
+          # Chromium's, CrBrowserMain (2026-12-02).
+          if ! pgrep -f --cgroup "$cg" 'Battle\.net\.exe' >/dev/null; then
             for _ in $(seq 60); do
               systemctl --user is-active -q "$unit.service" || break
               sleep 0.5
@@ -291,8 +393,9 @@ let
       umu-run "$setup/Battle.net-Setup.exe" --lang=enUS
     '';
   };
-  # Mod+D has one Battle.net entry, which runs `battlenet-all`: every
-  # account's Battle.net (an account already running is left as it is), and
+  # Mod+D's "Battle.net (all)" runs `battlenet-all`: every account's
+  # Battle.net (an account already running on desk's screen is left as it
+  # is; one on the second seat's is brought over), and
   # their windows stacked in one niri column, on the workspace of the first
   # to open. It waits for the windows, up to two minutes, and is done once
   # they have stayed in one column for a few seconds: a Battle.net that opens
@@ -430,9 +533,8 @@ in
     '';
   };
 
-  # One Mod+D entry for all the accounts (the Quickshell launcher reads
-  # desktop entries); `battlenet --account <label>` still starts one from a
-  # terminal.
+  # Mod+D entries (the Quickshell launcher reads desktop entries): one for
+  # all the accounts, and one for each.
   environment.systemPackages = [
     battlenet
     battlenetAll
@@ -441,11 +543,22 @@ in
     pkgs.polychromatic
     (pkgs.makeDesktopItem {
       name = "battlenet";
-      desktopName = "Battle.net";
+      desktopName = "Battle.net (all)";
       comment = "Battle.net, one for each of ${lib.concatStringsSep " and " (lib.attrValues accounts)}";
       exec = "battlenet-all";
       icon = "applications-games";
       categories = [ "Game" ];
     })
-  ];
+  ]
+  # And one per account, for playing one at desk while the other is played
+  # from the second seat (moonlight-seat.nix). Either kind takes an account
+  # off the second seat's screen if it is there.
+  ++ lib.mapAttrsToList (label: name: pkgs.makeDesktopItem {
+    name = "battlenet-${label}";
+    desktopName = "Battle.net (${name})";
+    comment = "${name}'s Battle.net, on desk's screen";
+    exec = "battlenet --account ${label}";
+    icon = "applications-games";
+    categories = [ "Game" ];
+  }) accounts;
 }

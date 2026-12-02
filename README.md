@@ -135,8 +135,7 @@ short name `desk` works everywhere through MagicDNS.
    accept its self-signed certificate, and create the web UI's login. Each
    client is paired there once: add the host `desk` in Moonlight, which
    shows a PIN, and enter it under **PIN**. Check: Moonlight lists
-   **Desktop** and **Battle.net** under `desk`, and **Desktop** shows the
-   screen.
+   **Desktop** under `desk`, and it shows the screen.
    **The second seat** (two players at once,
    [`hosts/desk/moonlight-seat.nix`](hosts/desk/moonlight-seat.nix)) is a
    Sunshine of its own, with its own login and pairings: the same at
@@ -184,18 +183,18 @@ shows `brother` enabled and default.
    step 4.
 7. **Photos:** `http://desk:2283` in a browser, the Immich account from desk
    step 5.
-8. **WoW (and the rest of desk's screen) streamed:** open **Moonlight**
-   (beside Feishin), add the host `desk` and pair it with the PIN it shows
-   (desk step 8). In its settings, a resolution of 3440x1440 (desk's own;
-   anything else is scaled and letterboxed), 60 FPS, and **Optimize mouse
-   for remote desktop instead of games** off, so WoW's mouselook works.
-   Start **Battle.net** to open both accounts' launchers, or **Desktop** if
-   they are running.
-   To play alongside someone at desk, add the host `desk:49989` too (the
-   second seat, desk step 8) and pair it the same way; it streams a screen
-   of its own, 2560x1600, so ask for that resolution. At desk, start only
-   the account played there (`battlenet --account <label>`, not Mod+D's
-   entry, which starts both); from the Mac, the other's **WoW (…)** entry.
+8. **desk's screen, and WoW, over Moonlight:** open **Moonlight**
+   (beside Feishin) and add two hosts, pairing each with the PIN it shows
+   (desk step 8). `desk` is desk's own screen, its one entry **Desktop**,
+   for using desk from here: a resolution of 3440x1440 (desk's own;
+   anything else is scaled and letterboxed). `desk:49989` is the second
+   seat, a screen of its own for WoW, one entry per account: a resolution
+   of 2560x1600 (the panel's own pixels; less on a slow connection).
+   For both, 60 FPS, and **Optimize mouse for remote desktop instead of
+   games** off, so WoW's mouselook works. Starting an account here closes
+   it on desk's screen, and Mod+D's **Battle.net (Nate)** or **(Lindsey)**
+   at desk closes it here; Mod+D's **(all)** starts both at desk.
+   Ctrl+Option+Shift+Q leaves a stream and its game running.
 
 ### iPhone (once)
 
