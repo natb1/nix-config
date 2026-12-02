@@ -215,6 +215,16 @@ in
       # backups/ (the database dumps) are kept.
       "/srv/media/immich/thumbs"
       "/srv/media/immich/encoded-video"
+      # The live working state of Claude sessions (principal-state.nix) is
+      # kept, but not the short-lived names its tools write through: a file
+      # written atomically goes to a temporary name first and is renamed
+      # into place, and a temporary gone before restic reads it is the same
+      # exit 3. Anchored under that folder only. A kept file that vanishes
+      # mid-run (a session deleting it) can still, rarely, give exit 3, as
+      # staging once did.
+      "/srv/media/principal/**/*.tmp"
+      "/srv/media/principal/**/.*.restoring"
+      "/srv/media/principal/**/*.lock"
     ];
     repository = "rclone:";
     passwordFile = "/etc/restic/media.password";
