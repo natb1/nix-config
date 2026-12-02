@@ -23,9 +23,10 @@ rpg/<game>/extras/<file>
 music/<album artist>/<album> (<year>)/[<disc>-]<track> <title>.<ext>
 ```
 
-The other folders on the share are not the library. `principal/` is private
-(desk's user n8 only): a copy of the working state of Claude sessions, kept
-by an hourly timer so it rides the offsite backup. Nothing is filed there.
+The other folders on the share are not the library. `principal/`, on desk
+only and hidden from the share, is private to desk's user n8: a copy of the
+working state of Claude sessions, kept by an hourly timer so it rides the
+offsite backup. Nothing is filed there.
 
 In `books/` and `rpg/` each folder is one series in Kavita. A book on its own
 is in a folder of its title. A version is written `version 1.1`, not `v1.1`,

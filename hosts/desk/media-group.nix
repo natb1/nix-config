@@ -96,7 +96,8 @@ in
     };
     # A default ACL is for folders only (setfacl -R skipped files quietly; one
     # at a time, setfacl fails on them), and links are left alone, as -R did.
-    # principal: n8's alone, 0700 with no ACL; the group has no business there.
+    # principal: n8's alone, and its own script strips any ACL from it
+    # (principal-state.nix); the group has no business there.
     script = ''
       ${pkgs.findutils}/bin/find ${toString shared} \
         \( -path /srv/media/immich -o -path /srv/media/principal \) -prune \

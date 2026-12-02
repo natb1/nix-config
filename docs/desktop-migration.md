@@ -3565,7 +3565,8 @@ each file's own metadata instead.
 ```
 
 Not the library, and never filed into: `/srv/media/principal/`, private to n8
-(0700, outside the media group's ACLs), a copy of the working state of Claude
+(0700, outside media-acl, stripped of any inherited ACL on each run, hidden
+from the `media` share), a copy of the working state of Claude
 sessions that an hourly timer refreshes so the restic backup of `/srv/media`
 carries it offsite ([`hosts/desk/principal-state.nix`](../hosts/desk/principal-state.nix)).
 

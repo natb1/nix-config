@@ -73,6 +73,11 @@ in
         "read only" = "yes";
         "valid users" = "n8";
         "force user" = "n8";
+        # The share is for the library. principal/ is session state, not
+        # media (hosts/desk/principal-state.nix): hidden, and refused if
+        # asked for. Samba vetoes by name at any depth, and nothing in the
+        # library is named that bare word: its names carry a year or a type.
+        "veto files" = "/principal/";
       };
       media-staging = {
         path = "/srv/media/staging";
