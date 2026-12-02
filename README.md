@@ -190,6 +190,8 @@ shows `brother` enabled and default.
    anything else is scaled and letterboxed). `desk:49989` is the second
    seat, a screen of its own for WoW, one entry per account: a resolution
    of 2560x1600 (the panel's own pixels; less on a slow connection).
+   **WoW (Lindsey and Nate)** there plays both side by side, each in half
+   the screen; click a window to play it.
    For both, 60 FPS, and **Optimize mouse for remote desktop instead of
    games** off, so WoW's mouselook works. Starting an account here closes
    it on desk's screen, and Mod+D's **Battle.net (Nate)** or **(Lindsey)**

@@ -55,8 +55,11 @@
 # Playing: at desk, start only your own account from Mod+D ("Battle.net
 # (Nate)", not "(all)", which starts both). In Moonlight on the Mac, add
 # the host `desk:49989` and pair it (README), then start the other
-# account's entry. One account is one Battle.net, on one screen: starting
-# it on either screen closes it on the other (battlenet, gaming.nix).
+# account's entry, or "WoW (Lindsey and Nate)" for both side by side (with
+# no one playing at desk). One account is one Battle.net, on one screen:
+# starting it on either screen closes it on the other (battlenet,
+# gaming.nix), and on the seat, starting it alone or with the other moves
+# it between fullscreen and its half.
 #
 # Both WoWs share /srv/games/wow and its WTF/Config.wtf, as when
 # multiboxing: graphics settings changed on one are what the other starts
@@ -73,7 +76,13 @@ let
   devicePrefix = "Moonlight seat2";
   # The headless output, the size Moonlight should ask for: 16:10, the
   # MacBook Air's shape.
-  mode = "2560x1600@60Hz";
+  width = 2560;
+  height = 1600;
+  mode = "${toString width}x${toString height}@60Hz";
+  # Each WoW's window when both accounts play on the seat, side by side:
+  # half the screen, which the sway gives each of two tiled windows with no
+  # gaps and no borders.
+  tileSize = "${toString (width / 2)}x${toString height}";
   dgpuRender = "/dev/dri/by-path/pci-0000:03:00.0-render";
   port = 49989;
   # The accounts that can be played from the second seat: the labels of
@@ -116,31 +125,181 @@ let
     '';
   });
 
-  # An app runs for as long as its account's Battle.net does. Sunshine
-  # starts an app's command only when the app is not already running, and
-  # takes a detached one for running until it is quit in Moonlight: with
+  # The seat's windows, put where the entry that runs wants them, looked at
+  # again every two seconds while it runs (`play` below). Only the windows
+  # of the accounts it plays, told apart by the cgroup of the process each
+  # belongs to: the sway knows an X window's process from the X server
+  # (XRes), and under Proton that is the Wine process itself, in its
+  # account's battlenet unit.
+  #
+  # - full: one account's WoW, fullscreen.
+  # - tile: each account its own half of the screen, by its place on the
+  #   command line, left then right: its WoW floating there at exactly
+  #   tileSize, which battlenet also sets in their Config.wtf, so WoW and
+  #   the sway agree on the size whether or not the other WoW is up (a WoW
+  #   at any other size fights the sway over it and loses the clicks,
+  #   2026-12-02).
+  #
+  # And in both, an account's Battle.net window (floating, from the sway's
+  # config) is put in the scratchpad, out of sight, once its WoW is up, and
+  # shown again when it is not, for its Play button: in tile mode in the
+  # middle of its account's half, and without taking the focus from the
+  # window that has it, the other player's WoW.
+  arrange = pkgs.writers.writePython3 "moonlight-seat-arrange" {
+    # The store path of swaymsg is longer than a line.
+    flakeIgnore = [ "E501" ];
+  } ''
+    import json
+    import subprocess
+    import sys
+
+    SWAYMSG = "${sway}/bin/swaymsg"
+    WIDTH, HEIGHT = ${toString width}, ${toString height}
+    mode, labels = sys.argv[1], sys.argv[2:]
+    slot = {f"battlenet-{label}.service": i for i, label in enumerate(labels)}
+    half = WIDTH // 2
+
+
+    def unit_of(pid):
+        try:
+            with open(f"/proc/{pid}/cgroup") as f:
+                name = f.read().strip().rsplit("/", 1)[-1]
+        except OSError:
+            return None
+        return name if name in slot else None
+
+
+    tree = json.loads(subprocess.run(
+        [SWAYMSG, "-t", "get_tree"],
+        capture_output=True, check=True, text=True).stdout)
+    windows = []
+    focused = None
+
+
+    def walk(node, hidden):
+        global focused
+        hidden = hidden or node.get("name") == "__i3_scratch"
+        if node.get("window_properties") is not None:
+            if node.get("focused"):
+                focused = node["id"]
+            unit = unit_of(node.get("pid"))
+            if unit:
+                windows.append((node, hidden, unit))
+        for child in node.get("nodes", []) + node.get("floating_nodes", []):
+            walk(child, hidden)
+
+
+    def at(node, x, y, w, h):
+        r = node["rect"]
+        return (r["x"], r["y"], r["width"], r["height"]) == (x, y, w, h)
+
+
+    walk(tree, False)
+    playing = {u for n, _, u in windows if n["name"] == "World of Warcraft"}
+    commands = []
+    shown = False
+    for node, hidden, unit in windows:
+        con = f"[con_id={node['id']}]"
+        x = slot[unit] * half
+        if node["name"] == "World of Warcraft":
+            full = node["fullscreen_mode"] != 0
+            if mode == "full" and not full:
+                commands.append(f"{con} fullscreen enable")
+            elif mode == "tile":
+                if full:
+                    commands.append(f"{con} fullscreen disable")
+                if node["type"] != "floating_con" or not at(node, x, 0, half, HEIGHT):
+                    commands.append(
+                        f"{con} floating enable, resize set {half} {HEIGHT},"
+                        f" move position {x} 0")
+        elif node["name"] == "Battle.net":
+            if unit in playing and not hidden:
+                commands.append(f"{con} move scratchpad")
+            elif unit not in playing and hidden:
+                commands.append(f"{con} scratchpad show")
+                shown = True
+                hidden = False
+            if mode == "tile" and not hidden and unit not in playing:
+                r = node["rect"]
+                w, h = min(r["width"], half), min(r["height"], HEIGHT)
+                px, py = x + (half - w) // 2, (HEIGHT - h) // 2
+                if not at(node, px, py, w, h):
+                    commands.append(
+                        f"{con} resize set {w} {h}, move position {px} {py}")
+    if shown and focused is not None:
+        commands.append(f"[con_id={focused}] focus")
+    if commands:
+        subprocess.run([SWAYMSG, "; ".join(commands)], capture_output=True)
+  '';
+
+  # `play <full|tile> <label>...`, the command of each of the seat's
+  # Moonlight entries: starts the accounts' Battle.nets on the seat, keeps
+  # their windows arranged, and runs for as long as one of them is still
+  # the seat's. Sunshine starts an app's command only when the app is not
+  # already running, and ends the app when the command ends: with
   # Battle.net detached, starting the entry again after quitting Battle.net
-  # only resumed, onto an empty screen (2026-12-02). So the command waits on
-  # the account's unit instead, and the app ends with it.
+  # only resumed, onto an empty screen (2026-12-02).
+  #
+  # Each mode is a screen of its own to battlenet (BATTLENET_SEAT
+  # moonlight or moonlight-tile), with a Config.wtf of its own: an account
+  # playing on the seat in the other mode is closed and started again in
+  # this one, as one on desk's screen is. An account on the seat that the
+  # entry does not play is closed (battlenet --close), so that none runs
+  # unseen behind the fullscreen one. The accounts are started side by
+  # side: each may first have a WoW to close elsewhere, up to half a
+  # minute. And an account taken off the seat by desk's screen has a unit
+  # of the same name again soon after, so the unit's seat is what is
+  # watched, not only whether it runs.
   play = pkgs.writeShellScript "moonlight-seat-play" ''
-    /run/current-system/sw/bin/battlenet --account "$1"
+    mode=$1
+    shift
+    if [ "$mode" = tile ]; then
+      export BATTLENET_SEAT=moonlight-tile BATTLENET_WOW_WINDOW=${tileSize}
+    else
+      export BATTLENET_SEAT=moonlight
+      unset BATTLENET_WOW_WINDOW
+    fi
+    systemctl=${pkgs.systemd}/bin/systemctl
+    seat_of() {
+      $systemctl --user is-active -q "battlenet-$1.service" \
+        && $systemctl --user show -P Environment "battlenet-$1.service" \
+          | ${pkgs.coreutils}/bin/tr ' ' '\n' \
+          | ${pkgs.gnused}/bin/sed -n 's/^BATTLENET_SEAT=//p' | ${pkgs.coreutils}/bin/head -n1
+    }
+    for label in ${lib.concatStringsSep " " (lib.attrNames accounts)}; do
+      case " $* " in *" $label "*) continue ;; esac
+      case $(seat_of "$label") in
+        moonlight*) /run/current-system/sw/bin/battlenet --account "$label" --close & ;;
+      esac
+    done
+    for label in "$@"; do
+      /run/current-system/sw/bin/battlenet --account "$label" &
+    done
+    wait
     sleep 2
-    # Until the unit is gone or is no longer this seat's: started from
-    # desk's screen, battlenet closes this one and starts a unit of the same
-    # name there, sooner than one look here to the next.
-    while ${pkgs.systemd}/bin/systemctl --user is-active -q "battlenet-$1.service" \
-      && ${pkgs.systemd}/bin/systemctl --user show -P Environment "battlenet-$1.service" \
-        | ${pkgs.gnugrep}/bin/grep -qw "BATTLENET_SEAT=moonlight"; do
-      sleep 5
+    while :; do
+      any=
+      for label in "$@"; do
+        if [ "$(seat_of "$label")" = "$BATTLENET_SEAT" ]; then any=1; fi
+      done
+      [ -n "$any" ] || break
+      ${arrange} "$mode" "$@" || true
+      sleep 2
     done
   '';
   apps = pkgs.writeText "sunshine-seat2-apps.json" (builtins.toJSON {
     env = { };
     apps = lib.mapAttrsToList (label: name: {
       name = "WoW (${name})";
-      cmd = "${play} ${label}";
+      cmd = "${play} full ${label}";
       auto-detach = "false";
-    }) accounts;
+    }) accounts ++ [
+      {
+        name = "WoW (${lib.concatStringsSep " and " (lib.attrValues accounts)})";
+        cmd = "${play} tile ${lib.concatStringsSep " " (lib.attrNames accounts)}";
+        auto-detach = "false";
+      }
+    ];
   });
 
   sunshineConf = pkgs.writeText "sunshine-seat2.conf" ''
@@ -163,6 +322,7 @@ let
       -p BindsTo=moonlight-seat.service -p After=moonlight-seat.service \
       -p Restart=on-failure -p RestartSec=5s \
       --setenv=WAYLAND_DISPLAY="$WAYLAND_DISPLAY" --setenv=DISPLAY="$DISPLAY" \
+      --setenv=SWAYSOCK="$SWAYSOCK" \
       --setenv=PULSE_SINK=${sink} --setenv=BATTLENET_SEAT=moonlight \
       --setenv=CONFIGURATION_DIRECTORY="$HOME/.config/sunshine-seat2" \
       --setenv=PATH=/run/current-system/sw/bin \
@@ -175,7 +335,7 @@ let
     default_floating_border none
     focus_follows_mouse no
     xwayland force
-    for_window [title="^World of Warcraft$"] fullscreen enable
+    for_window [title="^Battle.net$"] floating enable
     exec ${startSunshine}
   '';
 in
