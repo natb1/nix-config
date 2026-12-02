@@ -1,8 +1,9 @@
-# Sunshine: desk streams its own screen, WoW and all, to Moonlight on another
-# device, in place of GeForce Now (2026-11-26). The game runs here, on the
-# RX 6600 XT, under the Battle.net of gaming.nix, with the same install,
-# addons and multibox layout as at the desk; the client only shows the
-# picture and sends back keyboard, mouse and controller.
+# Sunshine: desk streams its own screen, niri's, to Moonlight on another
+# device, for using desk from elsewhere (2026-11-26). Its one entry is
+# Desktop: WoW from Moonlight is played on the second seat
+# (moonlight-seat.nix), a screen of its own, not on this one (the owner,
+# 2026-12-02). The client only shows the picture and sends back keyboard,
+# mouse and controller.
 #
 # Tailnet-only, like everything desk serves: tailscale0 is trusted
 # (modules/nixos/tailscale.nix), so openFirewall stays off and nothing on the
@@ -60,14 +61,6 @@ in
       {
         name = "Desktop";
         prep-cmd = [ wakeMonitors ];
-      }
-      # Every account's Battle.net, stacked as Mod+D's entry does
-      # (gaming.nix); an account already running is left as it is. Ending
-      # the stream leaves them running.
-      {
-        name = "Battle.net";
-        prep-cmd = [ wakeMonitors ];
-        detached = [ "/run/current-system/sw/bin/battlenet-all" ];
       }
     ];
   };
