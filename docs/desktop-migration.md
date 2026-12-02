@@ -3564,6 +3564,11 @@ each file's own metadata instead.
   youtube/<channel>/<YYYY-MM-DD> - <title> [<video id>].<ext>
 ```
 
+Not the library, and never filed into: `/srv/media/principal/`, private to n8
+(0700, outside the media group's ACLs), a copy of the working state of Claude
+sessions that an hourly timer refreshes so the restic backup of `/srv/media`
+carries it offsite ([`hosts/desk/principal-state.nix`](../hosts/desk/principal-state.nix)).
+
 The video half is the naming Jellyfin, Plex, Kodi and Infuse all parse without
 per-file hints, which keeps the choice of player open — Infuse on the iPhone
 reads the SMB share as it stands. Names stay SMB-safe for the Windows clients:
