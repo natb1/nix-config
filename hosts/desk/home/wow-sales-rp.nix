@@ -1,6 +1,6 @@
 # wow-sales-rp: an hourly collector of auction-house sales for the private
 # wow-plan repo (/srv/git/wow-plan, README.md "RP Horde's sales"). On each new
-# hourly Battle.net auction snapshot (and on a fallback timer), it runs that repo's
+# hourly Battle.net auction snapshot (and once at login), it runs that repo's
 # collector (forever/t52p/sales_rp.py, "collect"), taken from origin/main, which
 # compares the snapshot with the previous one and keeps daily counts. What it
 # measures, and every number, stays in the state directory and the private
@@ -19,7 +19,10 @@
 #   checkout is never touched. The fetch is the only network use of git.
 # - It writes only under ~/.local/state/wow-sales-rp. Two Battle.net requests
 #   and a token a run; a snapshot already seen does nothing.
-# - One run at a time (flock).
+# - One run at a time (flock). No timer: the snapshot watcher's stamp starts
+#   it, a stamp rewritten during a run gets one more run before it exits,
+#   and the watcher rewrites the stamp when the collection fell behind
+#   (wow-desk-refresh.nix, Sources); wow-desk-login starts it at login.
 #
 # Logs: `journalctl --user -u wow-sales-rp`; `wow-sales-rp` runs it by hand.
 
@@ -28,6 +31,7 @@
 let
   repo = "/srv/git/wow-plan";
   stateDir = "${config.home.homeDirectory}/.local/state/wow-sales-rp";
+  stamp = "${config.home.homeDirectory}/.local/state/wow-desk-refresh/snapshot";
   python = pkgs.python3.withPackages (ps: [ ps.tzdata ]);
 
   collect = pkgs.writeShellApplication {
@@ -48,7 +52,17 @@ let
         echo "forever/t52p/sales_rp.py is not on wow-plan's main yet; nothing to do"
         exit 0
       fi
-      exec python3 -I "$src" collect --state-dir "$state"
+      # A stamp rewritten during the run (that start was folded into this
+      # one): once more, at most three runs.
+      rc=0
+      for _ in 1 2 3; do
+        before=$(cat ${lib.escapeShellArg stamp} 2>/dev/null || true)
+        rc=0
+        python3 -I "$src" collect --state-dir "$state" || rc=$?
+        [ "$(cat ${lib.escapeShellArg stamp} 2>/dev/null || true)" != "$before" ] || break
+        echo "the snapshot stamp changed during the run; comparing again"
+      done
+      exit "$rc"
     '';
   };
 in
@@ -72,20 +86,9 @@ in
   systemd.user.paths.wow-sales-rp = {
     Unit.Description = "Watch the snapshot stamp for the sales collector";
     Path = {
-      PathChanged = "${config.home.homeDirectory}/.local/state/wow-desk-refresh/snapshot";
+      PathChanged = stamp;
       Unit = "wow-sales-rp.service";
     };
     Install.WantedBy = [ "default.target" ];
-  };
-
-  # The fallback: the snapshot lands at varying minutes past each hour; these
-  # runs catch one the stamp missed (a snapshot already seen does nothing).
-  systemd.user.timers.wow-sales-rp = {
-    Unit.Description = "Collect auction sales after each hourly snapshot";
-    Timer = {
-      OnCalendar = "*-*-* *:28,43,58:00";
-      AccuracySec = "30s";
-    };
-    Install.WantedBy = [ "timers.target" ];
   };
 }

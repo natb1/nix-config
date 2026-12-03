@@ -8,21 +8,33 @@
 #
 # ── Three services ────────────────────────────────────────────────────────────
 #
+# Nothing here runs on a clock: every run follows an event.
+#
 # - wow-desk-collect-snapshot: archives each new hourly Battle.net auction
 #   snapshot and folds it into the local store (`desk_collect.py snapshot`).
-#   Started by the snapshot watcher's stamp (wow-desk-refresh.nix, Sources)
-#   and by a timer at :27, :42 and :57, a few minutes after the snapshot
-#   usually changes; a snapshot already archived does nothing.
-# - wow-desk-collect-ahl: the AHledger prices, every 3 hours at :07
-#   (`desk_collect.py ahl`). Its batches stay local (applied as derived,
-#   never published) until the file <store>/ahl-publish exists; then it runs
-#   `desk_collect.py ahl --publish`, which journals them for the next publish
-#   session. Create that file once the cloud task no longer collects
-#   AHledger (your call): `touch ~/.local/state/wow-store/ahl-publish`.
-# - wow-desk-collect-health: hourly at :17 (`desk_collect.py health`). When
-#   collection or publishing has been stuck for hours, it writes one plain
-#   email into the desk refresh's mail spool (../wow-mail-spool.nix), which
-#   root sends to the one address the spool allows. The email carries no
+#   Started by the snapshot watcher's stamp (wow-desk-refresh.nix, Sources),
+#   which polls every house desk collects, and once at login
+#   (wow-desk-login, wow-desk-refresh.nix); a snapshot already archived does
+#   nothing. A stamp rewritten while it runs (systemd folds that start into
+#   the running one) gets one more run before it exits; a collection left
+#   behind (a failed house, a missed start) gets the stamp rewritten by the
+#   watcher, which starts it again.
+# - wow-desk-collect-ahl: the AHledger prices, a sanity check and a fallback
+#   only (`desk_collect.py ahl`: the watched items and the items your own
+#   data is sparse on). Chained to the snapshot event: when the last AHledger
+#   run is over 6 hours old, the snapshot run rewrites <store>/ahl-due, which
+#   wow-desk-collect-ahl.path watches. (A main whose desk_collect.py does not
+#   write ahl-due yet: the snapshot run starts it itself when
+#   ~/.local/state/wow-ahl/last_run.txt is over 6 hours old.) Its batches stay
+#   local (applied as derived, never published) until the file
+#   <store>/ahl-publish exists; then it runs `desk_collect.py ahl --publish`,
+#   which journals them for the next publish session.
+# - wow-desk-collect-health (`desk_collect.py health`): run by the snapshot
+#   watcher's loop (wow-plan snapshot_watch.py) when its last check is over an
+#   hour old, from this module's copy of the tools; the service runs it by
+#   hand. When collection or publishing has been stuck for hours, it writes
+#   one plain email into the desk refresh's mail spool (../wow-mail-spool.nix),
+#   which root sends to the one address the spool allows. The email carries no
 #   prices; the recipient is read from the desk refresh's recipient file, never
 #   from this repo.
 #
@@ -60,7 +72,7 @@ let
 
   collect = pkgs.writeShellApplication {
     name = "wow-desk-collect";
-    runtimeInputs = [ pkgs.coreutils pkgs.util-linux pkgs.git python ];
+    runtimeInputs = [ pkgs.coreutils pkgs.gnugrep pkgs.util-linux pkgs.git pkgs.systemd python ];
     text = ''
       cmd=''${1:-}
       case "$cmd" in
@@ -117,7 +129,26 @@ let
       case "$cmd" in
         snapshot)
           mkdir -p "$bnet"
-          exec python3 -I "$t/desk_collect.py" snapshot --tools "$t" --archive-dir "$bnet" --root "$store" "''${m52[@]}"
+          # A stamp rewritten during the run (that start was folded into
+          # this one): once more, at most three runs.
+          rc=0
+          for _ in 1 2 3; do
+            before=$(cat "$refresh/snapshot" 2>/dev/null || true)
+            rc=0
+            python3 -I "$t/desk_collect.py" snapshot --tools "$t" --archive-dir "$bnet" --root "$store" "''${m52[@]}" || rc=$?
+            [ "$(cat "$refresh/snapshot" 2>/dev/null || true)" != "$before" ] || break
+            echo "the snapshot stamp changed during the run; collecting again"
+          done
+          # AHledger, chained to this event: main's desk_collect.py writes
+          # <store>/ahl-due itself (--ahl-every-h); an older main does not.
+          if ! grep -qF -- '--ahl-every-h' "$t/desk_collect.py"; then
+            last=$(stat -c %Y "$ahl/last_run.txt" 2>/dev/null || echo 0)
+            if [ $(($(date +%s) - last)) -ge 21600 ]; then
+              echo "AHledger last ran over 6 hours ago; starting it"
+              systemctl --user start --no-block wow-desk-collect-ahl.service || true
+            fi
+          fi
+          exit "$rc"
           ;;
         ahl)
           mkdir -p "$ahl"
@@ -150,11 +181,6 @@ let
     };
   };
 
-  timer = description: calendar: extra: {
-    Unit.Description = description;
-    Timer = { OnCalendar = calendar; } // extra;
-    Install.WantedBy = [ "timers.target" ];
-  };
 in
 {
   home.packages = [ collect ];
@@ -163,25 +189,28 @@ in
     service "snapshot" "Archive the newest Battle.net auction snapshot into desk's local store (wow-plan desk_collect.py)" "20min";
   systemd.user.services.wow-desk-collect-ahl =
     service "ahl" "Collect AHledger prices into desk's local store (wow-plan desk_collect.py)" "30min";
+  # By hand only (`wow-desk-collect health`): the snapshot watcher's loop
+  # runs the check hourly (see above).
   systemd.user.services.wow-desk-collect-health =
     service "health" "Email when desk's collection or publishing is stuck (wow-plan desk_collect.py)" "5min";
 
-  # The snapshot changes about 25 minutes past each hour; the later runs catch
-  # a late one. Persistent: a boot that missed a run catches up at once.
-  systemd.user.timers.wow-desk-collect-snapshot =
-    timer "Archive each hourly auction snapshot" "*-*-* *:27,42,57:00" { AccuracySec = "30s"; Persistent = true; };
-  systemd.user.timers.wow-desk-collect-ahl =
-    timer "Collect AHledger prices every 3 hours" "*-*-* 00/3:07:00" { };
-  systemd.user.timers.wow-desk-collect-health =
-    timer "Check desk's collection hourly" "*-*-* *:17:00" { };
-
   # The snapshot watcher's stamp (wow-desk-refresh.nix): a new snapshot is
-  # archived within seconds, not at the next :27, :42 or :57.
+  # archived within seconds.
   systemd.user.paths.wow-desk-collect-snapshot = {
     Unit.Description = "Watch the snapshot stamp for desk's collection";
     Path = {
       PathChanged = "${refreshState}/snapshot";
       Unit = "wow-desk-collect-snapshot.service";
+    };
+    Install.WantedBy = [ "default.target" ];
+  };
+
+  # AHledger, when a snapshot run asked for it (<store>/ahl-due, see above).
+  systemd.user.paths.wow-desk-collect-ahl = {
+    Unit.Description = "Watch desk's local store for an AHledger run asked for by the snapshot collection";
+    Path = {
+      PathChanged = "${store}/ahl-due";
+      Unit = "wow-desk-collect-ahl.service";
     };
     Install.WantedBy = [ "default.target" ];
   };

@@ -21,24 +21,41 @@
 # - GearQuest Forever's per-character SavedVariables (the gear targets):
 #   wow-desk-refresh-gq@<account>/<realm>/<character>.path, one instance per
 #   character directory, started by wow-desk-refresh-accounts (the folder
-#   names are found at run time, never written here). A character made after
-#   the accounts service last ran is watched from the next login; until then
-#   the refresh still reads its file on any other trigger.
+#   names are found at run time, never written here). A new character is
+#   watched at once: each account directory and each realm directory has a
+#   path unit of its own (wow-desk-refresh-acct@, wow-desk-refresh-realm@)
+#   that starts wow-desk-refresh-accounts again when an entry appears in it.
 # - New sales counts (wow-sales-rp.nix's days, compared on each snapshot):
-#   wow-desk-refresh-sales.path; and a move of wow-plan's main (a merge),
-#   checked every 5 minutes: wow-desk-refresh-main.timer. So every figure is
-#   rewritten within minutes of new data or new code (your request of
-#   2026-12-01: no figure stale by an hour).
+#   wow-desk-refresh-sales.path. So every figure is rewritten within minutes
+#   of new data (your request of 2026-12-01: no figure stale by an hour).
+#   A merge into wow-plan's main reaches desk at the next data event (every
+#   run fetches main and resets the worktree to it), or at once when the
+#   merging session runs `systemctl --user start wow-desk-refresh`; no timer
+#   checks main.
 # - A new hourly Battle.net auction snapshot: wow-desk-refresh-snapshot.service
 #   runs wow-plan's forever/t52p/snapshot_watch.py, which polls the snapshot
-#   every minute with If-Modified-Since (an unchanged one answers 304, no body)
-#   and rewrites <state dir>/snapshot when it changes;
-#   wow-desk-refresh-snapshot.path watches that file. Like wow-sales-rp, the
+#   of every house desk collects every minute with If-Modified-Since (an
+#   unchanged one answers 304, no body) and rewrites <state dir>/snapshot when
+#   one changes; wow-desk-refresh-snapshot.path watches that file. Blizzard
+#   has no push, so this is the one poll left on desk; its loop also rewrites
+#   the stamp when the collection fell behind (a missed event) and runs the
+#   collection's hourly health check (wow-desk-collect.nix). Like wow-sales-rp, the
 #   watcher is copied out of wow-plan's origin/main into its own state
 #   directory (~/.local/state/wow-desk-refresh-snapshot), which the session
 #   cannot write, and run from there; until it is on main, the service says so
 #   and waits. It reads ~/.config/blizzard/credentials and keeps its token in
 #   memory only.
+#
+# ── No timers ─────────────────────────────────────────────────────────────────
+#
+# Your request of 2026-12-03, verbatim: "Make sure the design produces real
+# time metrics on the back end and in game (synchronized on each
+# reload/login/exit), nothing should be running on a periodic cron." Every run
+# follows an event (a game save, a snapshot, a collection, new sales counts, a
+# TSM download); wow-desk-login starts the refresh, the snapshot collection,
+# the sales collector and the TSM settings copy once at each login (a boot
+# catches up there); and a run re-checks its sources before it exits (below),
+# so an event folded into a running one is not lost.
 #
 # ── Content, not mtime ────────────────────────────────────────────────────────
 #
@@ -79,16 +96,30 @@
 # session cache (<state dir>/cache/have and cache/meta.json) gets one alerts
 # run per trigger, which seeds the store from that cache.
 # A new collection in that store (<~/.local/state/wow-store>/collected,
-# written by wow-desk-collect.nix) is a trigger too. One that lands while this
-# script runs (systemd folds that start into the running one) gets the alerts
+# written by wow-desk-collect.nix) is a trigger too. The alerts' inputs are
+# the SavedVariables (mtime and size), TSM's downloadTimes, the snapshot
+# stamp, the collection stamp and the newest sales count (<state
+# dir>/alerts-inputs, recorded at the start of each alerts run that exits 0).
+# Inputs that change while this script runs (systemd folds that start into
+# the running one: a game save, a collection, a TSM download) get the alerts
 # while it waits or a session runs, and otherwise before the script exits,
-# which runs them again until the collection stops changing. A collection
-# counts as handled only once the alerts exit 0; an alerts run that stopped
+# which runs them again until the inputs stop changing. Inputs count as
+# handled only once the alerts exit 0; an alerts run that stopped
 # (exit 3) leaves it due, so it is tried again a minute later (while
 # waiting) or before the exit. While a session runs, the alerts wait at most
 # 5 seconds for their lock (the session's own run may hold it), so the
 # session's deadline is still kept. `wow-desk-refresh --no-alerts` goes back
 # to the fast path.
+#
+# ── Desk is the record ────────────────────────────────────────────────────────
+#
+# With <store>/master.json saying "desk" (wow-plan README "Desk is the
+# record"), a trigger resets the worktree to main and runs the alerts, and no
+# session starts. A trigger whose inputs (the alerts' inputs above, plus the
+# worktree's commit and the Los Angeles date) equal those of the last alerts
+# run that exited 0 (<state dir>/desk-inputs) does nothing more: a TSM rewrite
+# with the same download, a stamp rewritten for a retry, a login with nothing
+# new. `wow-desk-refresh --force` runs them regardless.
 #
 # ── Publishing only (steps v3) ────────────────────────────────────────────────
 #
@@ -104,8 +135,8 @@
 #   session's start (the script waits, running the alerts meanwhile);
 # - new data only (a snapshot, TSM): while you play (a WoW Forever client
 #   running, or a save in the last two hours) at most every 30 minutes,
-#   otherwise only once nothing was published for 3 hours (the :50 timer
-#   included); a deferred publish leaves its sources due;
+#   otherwise only once nothing was published for 3 hours; a deferred
+#   publish leaves its sources due;
 # - one repass at most, and only for a save or an email during the run (or a
 #   refused write). The quick table is not used: the save's session is it.
 #
@@ -116,9 +147,14 @@
 # unit is a template, and wow-desk-refresh-accounts.service starts one
 # instance for each WTF/Account/<account> directory, whether or not its
 # SavedVariables exist yet (a path unit on a missing file watches the nearest
-# existing parent and fires when the file appears). It runs at login, when
-# WTF/Account itself changes (wow-desk-refresh-accounts.path), and with every
-# refresh run (Wants=), so the hourly timer also catches a new account.
+# existing parent and fires when the file appears), and one for each
+# <account>/<realm>/<character> directory, whether or not its SavedVariables
+# exist yet. It runs at login, when WTF/Account itself changes
+# (wow-desk-refresh-accounts.path), when an account or realm directory gains
+# an entry (wow-desk-refresh-acct@ and wow-desk-refresh-realm@, which it
+# starts; a new realm or character), and with every refresh run (Wants=). It
+# also starts tsm-history.nix's fpl-history@<account>.path, the price
+# history's archive of each account's ForeverPlanLog.lua.
 # Watching the file rather than its directory means other addons' files never
 # fire it. The instances are started, not enabled, so they last until logout.
 #
@@ -133,10 +169,7 @@
 # when the run left <state dir>/retry: a refused batch (a version conflict
 # with another writer) ends a run early, and the next pass reads in full. A
 # flock covers a manual run from a shell (`wow-desk-refresh`) alongside the
-# service.
-#
-# The hourly timer (:50, away from the cloud run at :30) is the fallback for a
-# missed event; with Persistent= it also runs once after a boot that missed it.
+# service. There is no fallback timer: see "No timers" above.
 #
 # ── The fast path ─────────────────────────────────────────────────────────────
 #
@@ -392,6 +425,7 @@ let
       accounts=''${WOW_DESK_REFRESH_ACCOUNTS:-${lib.escapeShellArg accounts}}
       store=''${WOW_DESK_REFRESH_STORE:-${lib.escapeShellArg store}}
       sales_days=''${WOW_DESK_REFRESH_SALES_DAYS:-${lib.escapeShellArg salesDays}}
+      appdata=''${WOW_DESK_REFRESH_APPDATA:-${lib.escapeShellArg appData}}
       # The full session's deadline, in seconds.
       full_limit=''${WOW_DESK_REFRESH_DEADLINE:-1800}
       spool="$state/mail-spool"
@@ -444,20 +478,40 @@ let
         while read -r f; do
           sha256sum "$f"
         done < <(svs)
-        if [ -f "${appData}" ]; then
-          h=$(grep -oE 'LoadData\("AUCTIONDB_(REGION_SALE|REGION_STAT|NON_COMMODITY_SCAN_STAT|NON_COMMODITY_DATA)","[^"]+",\[\[return \{downloadTime=[0-9]+' "${appData}" | sort | sha256sum) ||
-            h=$(sha256sum <"${appData}")
-          echo "''${h%% *}  TSM region data"
-        fi
+        tsm_line
         if [ -f "$state/snapshot" ]; then
           h=$(sha256sum <"$state/snapshot")
           echo "''${h%% *}  Battle.net snapshot"
         fi
       }
+      tsm_line() {
+        local h
+        [ -f "$appdata" ] || return 0
+        h=$(grep -oE 'LoadData\("AUCTIONDB_(REGION_SALE|REGION_STAT|NON_COMMODITY_SCAN_STAT|NON_COMMODITY_DATA)","[^"]+",\[\[return \{downloadTime=[0-9]+' "$appdata" | sort | sha256sum) ||
+          h=$(sha256sum <"$appdata")
+        echo "''${h%% *}  TSM region data"
+      }
+
+      # The alerts' inputs (see "The alerts" above): cheap enough for the
+      # polling loops (the SavedVariables by mtime and size, not hashed).
+      alert_inputs() {
+        svs | xargs -r -d '\n' stat -c '%Y %s  %n' 2>/dev/null || true
+        tsm_line
+        printf '%s  Battle.net snapshot\n' "$(cat "$state/snapshot" 2>/dev/null || true)"
+        printf '%s  collection\n' "$(cat "$store/collected" 2>/dev/null || true)"
+        printf '%s  sales\n' "$(sales_stamp)"
+      }
+      # Desk is the record (see above): the inputs, the worktree's commit and
+      # the Los Angeles date (the nightly backup, the daily summary).
+      desk_inputs() {
+        alert_inputs
+        printf '%s  main\n' "$(git -C "$wt" rev-parse HEAD 2>/dev/null || true)"
+        printf '%s  day\n' "$(TZ=America/Los_Angeles date +%F)"
+      }
 
       newest() {
         local n
-        n=$({ svs; echo "${appData}"; } | xargs -d '\n' stat -c %Y 2>/dev/null | sort -n | tail -1) || true
+        n=$({ svs; echo "$appdata"; } | xargs -d '\n' stat -c %Y 2>/dev/null | sort -n | tail -1) || true
         echo "''${n:-0}"
       }
 
@@ -582,12 +636,14 @@ let
         find "$sales_days" -maxdepth 1 -type f -name '*.json' -printf '%T@\n' 2>/dev/null | sort -n | tail -1 || true
       }
       run_alerts() {
-        local before stamp sstamp rc=0
+        local before stamp sstamp inputs dinputs rc=0
         local -a lock=()
         [ -z "''${1:-}" ] || lock=(--lock-timeout "$1")
         alerts_ran=1
         stamp=$(cat "$store/collected" 2>/dev/null || true)
         sstamp=$(sales_stamp)
+        inputs=$(alert_inputs)
+        dinputs=$(desk_inputs)
         before=$(sent_names)
         echo "alerts: desk_refresh.py alerts --tables ''${lock[*]}"
         (cd "$wt" && python3 -I forever/t52p/desk_refresh.py alerts --tables "''${lock[@]}") || rc=$?
@@ -595,6 +651,8 @@ let
         if [ "$rc" = 0 ]; then
           printf '%s\n' "$stamp" >"$state/alerts-collected"
           printf '%s\n' "$sstamp" >"$state/alerts-sales"
+          printf '%s\n' "$inputs" >"$state/alerts-inputs"
+          printf '%s\n' "$dinputs" >"$state/desk-inputs"
           alerts_failed_at=0
           return 0
         fi
@@ -603,10 +661,7 @@ let
         return 1
       }
       alerts_due() {
-        alerts_on && {
-          [ "$(cat "$store/collected" 2>/dev/null || true)" != "$(cat "$state/alerts-collected" 2>/dev/null || true)" ] ||
-            [ "$(sales_stamp)" != "$(cat "$state/alerts-sales" 2>/dev/null || true)" ]
-        }
+        alerts_on && [ "$(alert_inputs)" != "$(cat "$state/alerts-inputs" 2>/dev/null || true)" ]
       }
       # From the polling loops (a session's, the save's wait): a lock wait of
       # 5 seconds at most, so a session's own run holding alert.lock never
@@ -616,13 +671,13 @@ let
         [ $(($(date +%s) - alerts_failed_at)) -ge 60 ] || return 0
         run_alerts 5 || true
       }
-      # Before exiting: until the collection stops changing (5 runs at most;
-      # two stopped runs end it, and the next trigger runs them again).
+      # Before exiting: until the inputs stop changing (5 runs at most; two
+      # stopped runs end it, and the next trigger runs them again).
       final_alerts() {
         local i failed=0
         for i in 1 2 3 4 5; do
           alerts_due || return 0
-          echo "alerts: a collection landed during this run, or the last alerts stopped"
+          echo "alerts: an input changed during this run (a save, a collection, a TSM download), or the last alerts stopped"
           run_alerts || failed=$((failed + 1))
           [ "$failed" -lt 2 ] || return 0
         done
@@ -911,6 +966,13 @@ let
       if grep -qE '"master": *"desk"' "$store/master.json" 2>/dev/null; then
         prepare_worktree || true
         view_follow_main
+        # Nothing new since the last alerts run that exited 0 (see "Desk is the
+        # record" above): a TSM rewrite with the same download, a retry's
+        # stamp, a login.
+        if [ "$force" = 0 ] && alerts_on && [ "$(desk_inputs)" = "$(cat "$state/desk-inputs" 2>/dev/null || true)" ]; then
+          echo "desk is the record: no input changed since the last alerts run; nothing to do"
+          exit 0
+        fi
       fi
       # Every trigger: the alerts first, Claude or not; or, for a store not
       # seeded yet, the alerts run that seeds it from the session cache.
@@ -997,7 +1059,8 @@ let
   # copied from origin/main into its own state directory and run from there.
   snapshotWatch = pkgs.writeShellApplication {
     name = "wow-desk-refresh-snapshot";
-    runtimeInputs = [ pkgs.coreutils pkgs.git pkgs.python3 ];
+    # tzdata: the loop runs desk_collect.py health (Los Angeles days).
+    runtimeInputs = [ pkgs.coreutils pkgs.git (pkgs.python3.withPackages (ps: [ ps.tzdata ])) ];
     text = ''
       own=${lib.escapeShellArg snapshotState}
       mkdir -p "$own"
@@ -1019,40 +1082,45 @@ let
     name = "wow-desk-refresh-accounts";
     runtimeInputs = [ pkgs.coreutils ];
     text = ''
+      watch() { systemctl --user start "$1" && echo "watching $1"; }
       for dir in "${accounts}"/*/; do
         acct=$(basename "$dir")
         # WTF/Account/SavedVariables is the account-wide one, not an account.
         [ "$acct" != SavedVariables ] || continue
-        unit="wow-desk-refresh-sv@$(systemd-escape "$acct").path"
-        systemctl --user start "$unit"
-        echo "watching $unit"
-        # Each character's folder (<realm>/<character>) with SavedVariables:
+        watch "wow-desk-refresh-sv@$(systemd-escape "$acct").path"
+        # A new realm directory in the account: this service again.
+        watch "wow-desk-refresh-acct@$(systemd-escape "$acct").path"
+        # The price history's archive of the account's ForeverPlanLog.lua
+        # (tsm-history.nix); not fatal where that module is absent.
+        watch "fpl-history@$(systemd-escape "$acct").path" || true
+        # Each character's folder (<realm>/<character>), with or without
+        # SavedVariables yet (a path unit on a missing file waits for it):
         # its GearQuestForever.lua. The names are found here, never written
         # into the config.
-        for cdir in "$dir"*/*/; do
-          [ -d "''${cdir}SavedVariables" ] || continue
-          rel="$acct/$(basename "$(dirname "$cdir")")/$(basename "$cdir")"
-          unit="wow-desk-refresh-gq@$(systemd-escape "$rel").path"
-          systemctl --user start "$unit"
-          echo "watching $unit"
+        for rdir in "$dir"*/; do
+          [ -d "$rdir" ] || continue
+          realm=$(basename "$rdir")
+          [ "$realm" != SavedVariables ] || continue
+          # A new character directory in the realm: this service again.
+          watch "wow-desk-refresh-realm@$(systemd-escape "$acct/$realm").path"
+          for cdir in "$rdir"*/; do
+            [ -d "$cdir" ] || continue
+            watch "wow-desk-refresh-gq@$(systemd-escape "$acct/$realm/$(basename "$cdir")").path"
+          done
         done
       done
     '';
   };
-  # wow-desk-refresh-main: fetch main; when it is not the worktree's HEAD,
-  # start the refresh (which resets the worktree and runs the alerts). A
-  # start while one runs is folded into it; if that one reset the worktree
-  # before the merge, the next check starts another.
-  mainWatch = pkgs.writeShellApplication {
-    name = "wow-desk-refresh-main";
-    runtimeInputs = [ pkgs.git pkgs.systemd ];
+  # wow-desk-login (see "No timers" above): each desk service once at login,
+  # so a boot catches up on what it missed. Each start on its own: a unit
+  # another module did not define is skipped.
+  login = pkgs.writeShellApplication {
+    name = "wow-desk-login";
+    runtimeInputs = [ pkgs.systemd ];
     text = ''
-      git -C ${lib.escapeShellArg repo} fetch --quiet origin main || { echo "fetch failed"; exit 0; }
-      want=$(git -C ${lib.escapeShellArg repo} rev-parse origin/main)
-      have=$(git -C ${lib.escapeShellArg worktree} rev-parse HEAD 2>/dev/null || true)
-      [ "$want" != "$have" ] || exit 0
-      echo "main moved to ''${want:0:7} (worktree at ''${have:0:7}); starting the desk refresh"
-      systemctl --user start --no-block wow-desk-refresh.service
+      for u in wow-desk-collect-snapshot.service wow-sales-rp.service wow-desk-refresh.service wow-tsm-sync.service; do
+        systemctl --user start --no-block "$u" && echo "started $u" || echo "could not start $u"
+      done
     '';
   };
 in
@@ -1084,13 +1152,16 @@ in
     };
   };
 
-  systemd.user.timers.wow-desk-refresh = {
-    Unit.Description = "WoW Forever desk refresh, hourly fallback";
-    Timer = {
-      OnCalendar = "*-*-* *:50:00";
-      Persistent = true;
+  systemd.user.services.wow-desk-login = {
+    Unit = {
+      Description = "Start the WoW desk services once at login (they have no timers)";
     };
-    Install.WantedBy = [ "timers.target" ];
+    Service = {
+      Type = "oneshot";
+      ExecStart = "${login}/bin/wow-desk-login";
+      NoNewPrivileges = true;
+    };
+    Install.WantedBy = [ "default.target" ];
   };
 
   systemd.user.paths.wow-desk-refresh-tsm = {
@@ -1150,30 +1221,6 @@ in
     Install.WantedBy = [ "default.target" ];
   };
 
-  # wow-plan's main moved (a merge): the refresh resets its worktree to it
-  # and reruns the alerts, so new or changed figures are written within
-  # 5 minutes of the merge, not at the next data trigger.
-  systemd.user.services.wow-desk-refresh-main = {
-    Unit = {
-      Description = "Start the desk refresh when wow-plan's main moved";
-      RequiresMountsFor = [ "/srv/git" ];
-    };
-    Service = {
-      Type = "oneshot";
-      ExecStart = "${mainWatch}/bin/wow-desk-refresh-main";
-      NoNewPrivileges = true;
-    };
-  };
-
-  systemd.user.timers.wow-desk-refresh-main = {
-    Unit.Description = "Check wow-plan's main every 5 minutes for the desk refresh";
-    Timer = {
-      OnCalendar = "*:0/5";
-      AccuracySec = "30s";
-    };
-    Install.WantedBy = [ "timers.target" ];
-  };
-
   systemd.user.paths."wow-desk-refresh-sv@" = {
     Unit.Description = "Watch WoW account %I's ForeverPlanLog.lua for the desk refresh";
     Path = {
@@ -1190,9 +1237,28 @@ in
     };
   };
 
+  # A new realm (in an account directory) or a new character (in a realm
+  # directory): wow-desk-refresh-accounts again, which watches it. Writes of
+  # the account's own files (its caches on a logout) fire it too; it only
+  # starts units already started, so that costs nothing.
+  systemd.user.paths."wow-desk-refresh-acct@" = {
+    Unit.Description = "Watch WoW account %I's directory for a new realm";
+    Path = {
+      PathChanged = "${accounts}/%I";
+      Unit = "wow-desk-refresh-accounts.service";
+    };
+  };
+  systemd.user.paths."wow-desk-refresh-realm@" = {
+    Unit.Description = "Watch WoW realm directory %I for a new character";
+    Path = {
+      PathChanged = "${accounts}/%I";
+      Unit = "wow-desk-refresh-accounts.service";
+    };
+  };
+
   systemd.user.services.wow-desk-refresh-accounts = {
     Unit = {
-      Description = "Watch every WoW Forever account's ForeverPlanLog.lua";
+      Description = "Watch every WoW Forever account's ForeverPlanLog.lua and each character's GearQuestForever.lua";
       RequiresMountsFor = [ "/srv/games" ];
     };
     Service = {
