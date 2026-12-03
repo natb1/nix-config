@@ -53,9 +53,9 @@ in
   systemd.services.principal-private = {
     description = "Check ${dir} is private to n8: no ACL, mode 0700";
     # After=, not Requires=: with the bulk SSD absent, a Requires= would hold
-    # this back as a failed dependency, which does not put the unit in the
-    # failed state, so OnFailure would never alert. Without it, this runs,
-    # finds /srv/media not mounted, fails and alerts.
+    # this back as a failed dependency, and whether that starts OnFailure is
+    # not relied on here. Without it, this runs, finds /srv/media not
+    # mounted, fails, logs why and alerts.
     after = [ "srv-media.mount" "local-fs.target" ];
     wantedBy = [ "multi-user.target" ];
     unitConfig.OnFailure = "principal-private-failed.service";
@@ -107,8 +107,16 @@ in
   };
 
   # The alert, as for restic and the scrub (alert.nix): mail and a pop-up.
+  # Unlike theirs, the check runs early in boot, seconds before the network
+  # is up, so the alert waits for network-online.target and the mail can go
+  # out. On the alert, not the check, so the check itself is not delayed.
+  # The pop-up stays best-effort: it needs n8's session bus and a
+  # notification daemon, which at boot may not be there yet; the mail is the
+  # alert that counts.
   systemd.services.principal-private-failed = {
     description = "Alert: principal-private failed";
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
     serviceConfig.Type = "oneshot";
     script = alert {
       unit = "principal-private";

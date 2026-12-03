@@ -241,6 +241,12 @@ in
       "/srv/media/principal/**/*.part"
       "/srv/media/principal/**/.*.restoring"
       "/srv/media/principal/**/*.lock"
+      # The same tools write the same way in the registry on the root disk
+      # (paths, above).
+      "/home/n8/.claude/principal/**/*.tmp"
+      "/home/n8/.claude/principal/**/*.part"
+      "/home/n8/.claude/principal/**/.*.restoring"
+      "/home/n8/.claude/principal/**/*.lock"
     ];
     repository = "rclone:";
     passwordFile = "/etc/restic/media.password";
