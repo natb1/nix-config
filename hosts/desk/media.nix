@@ -203,7 +203,20 @@ in
   # /etc/restic/id_ed25519. Both root 0600, listed in the README.
   services.restic.backups.media = {
     initialize = true;
-    paths = [ "/srv/media" ];
+    paths = [
+      "/srv/media"
+      # Claude sessions' state that stays on the root disk, in n8's home
+      # (the rest is in /srv/media/principal, principal-state.nix): a small
+      # registry with per-project state, and each project's memory. The
+      # module hands these to restic as --files-from, which expands the
+      # glob and skips, with a warning and no failure, a line that matches
+      # nothing, so long as some other line matches (/srv/media always
+      # does); checked with restic 0.20.0. Another file system than
+      # /srv/media, which --one-file-system allows: it only stops restic
+      # crossing out of each path given.
+      "/home/n8/.claude/principal"
+      "/home/n8/.claude/projects/*/memory"
+    ];
     # Staging is a way station: what matters there is filed into the library,
     # which is backed up. And media-stage moving a file mid-run makes restic
     # exit 3 (snapshot saved, a file unreadable), a failure to systemd — the
@@ -221,8 +234,11 @@ in
       # into place, and a temporary gone before restic reads it is the same
       # exit 3. Anchored under that folder only. A kept file that vanishes
       # mid-run (a session deleting it) can still, rarely, give exit 3, as
-      # staging once did.
+      # staging once did. Not covered: a temporary name with no suffix (a
+      # bare mkstemp name, `.<name>.<random>`), which no pattern here can
+      # tell from a kept file; the tool writing one is to give it a suffix.
       "/srv/media/principal/**/*.tmp"
+      "/srv/media/principal/**/*.part"
       "/srv/media/principal/**/.*.restoring"
       "/srv/media/principal/**/*.lock"
     ];
