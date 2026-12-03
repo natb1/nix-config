@@ -3565,15 +3565,30 @@ each file's own metadata instead.
 ```
 
 Not the library, and never filed into: `/srv/media/principal/`, private to n8
-(0700, outside media-acl, stripped of any inherited ACL on each run, hidden
-from the `media` share), a copy of the working state of Claude
-sessions that an hourly timer refreshes so the restic backup of `/srv/media`
-carries it offsite ([`hosts/desk/principal-state.nix`](../hosts/desk/principal-state.nix)).
-The share's veto is by name at any depth, so a library folder named
-`principal` (any case) would be hidden from the share too. A run that would
-delete over a thousand entries (`--max-delete`) fails and alerts, and the
-copy catches up a thousand an hour; after a deliberate cleanup, a hand run of
-the rsync line without the limit clears it at once.
+(a 0700 folder with no ACL or default ACL, checked at boot, with an alert if
+it is missing, not n8's, not on the mounted volume, or carries an ACL;
+outside media-acl; hidden from the `media` share): the live working state of
+Claude sessions, which the restic backup of `/srv/media` carries offsite
+with the rest of the volume ([`hosts/desk/principal-state.nix`](../hosts/desk/principal-state.nix)).
+Nothing makes the folder at boot; it was made once by hand. The share's veto
+is by name at any depth, so a library folder named `principal` (any case)
+would be hidden from the share too.
+
+It replaced an hourly copy of that state into the folder. Where each part of
+it is now:
+
+- The working files sessions kept in a project checkout are served from
+  the folder itself; links are left at their old places.
+- The sessions' registry with its per-project state
+  (`~/.claude/principal`) and each project's memory
+  (`~/.claude/projects/*/memory`) stay on the root disk. They are in the
+  paths of the same nightly restic backup, so no copy job is needed.
+- Scratch kept by a running session under `~/.claude/jobs/*/tmp` is no
+  longer copied offsite. New sessions keep their scratch in the folder.
+- The old copy's leaves (`memory/`, `claude-principal/`,
+  `session-scratch/`, `CanonDB-work/`, `LAST-BACKUP`) are stale. They are
+  removed by hand after the switch, not by Nix, and until then they are not
+  the live data.
 
 The video half is the naming Jellyfin, Plex, Kodi and Infuse all parse without
 per-file hints, which keeps the choice of player open — Infuse on the iPhone

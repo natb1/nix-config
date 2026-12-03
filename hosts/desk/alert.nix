@@ -1,5 +1,5 @@
 # The alert for a failed system unit (media.nix's restic and scrub,
-# principal-state.nix's copy): the script of an OnFailure unit. An email
+# principal-state.nix's privacy check): the script of an OnFailure unit. An email
 # with the failed run's log (mail.nix), then a desktop pop-up. These are
 # system units, so the pop-up has to reach into n8's session bus, and fails
 # if nobody is logged in; the mail fails when the network is down, the

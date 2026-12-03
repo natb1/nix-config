@@ -1,157 +1,128 @@
-# /srv/media/principal: an hourly copy of the working state of Claude
-# sessions on desk, which lives on the root disk. On /srv/media it rides the
-# daily restic snapshot to Hetzner (media.nix) with everything else there,
-# with no backup of its own to keep.
+# /srv/media/principal: the live working state of Claude sessions on desk.
+# The sessions' tools read and write it here directly (their own config,
+# outside this repo), at any time: the primary data, served from here. On
+# /srv/media it rides the daily restic snapshot to Hetzner (media.nix) with
+# everything else there, with no backup of its own to keep. Some of the
+# sessions' state stays on the root disk, in the home folder; media.nix adds
+# those paths to the same backup.
 #
 # Not part of the library: media-stage never files into it, and its lint
-# walks only the library folders. Private to n8: media-acl leaves it out
-# (media-group.nix), as it does Immich's folder, and the `media` SMB share
-# hides it (media.nix). Leaving it out of media-acl is not enough on its
-# own: a folder made under /srv/media inherits the media group's default
-# ACL, and a default ACL overrides the umask. What keeps it private is the
-# script: it strips every ACL and default ACL from the tree on each run and
-# forces 0700 folders and 0600 files.
+# walks only the library folders.
 #
-# A copy, not a mirror of the whole tree: each source is synced into a leaf
-# of its own with --delete, so a file gone from a source goes from its copy,
-# but a leaf whose source is gone (a finished session's scratch) is kept.
+# Nothing in this repo creates the folder, at boot or on a switch: it holds
+# primary data, so a missing folder is a loss to report, not to paper over
+# with an empty one, and a folder made while the bulk SSD is not mounted
+# would land on the root disk, outside the backup and hidden once the volume
+# mounts over it. It is made once, by hand.
+#
+# Private to n8. What guarantees that:
+#   - The folder itself: owned by n8, mode 0700, and no ACL and no default
+#     ACL (checked by the oneshot below at boot). With no default ACL,
+#     nothing a session creates beneath it inherits the media group's
+#     default ACL from /srv/media; and with a 0700 parent, no other user
+#     (root aside) can reach anything beneath it, whatever a child's own bits
+#     or ACL say.
+#   - media-acl prunes it (media-group.nix), so the group's ACL is never
+#     put on the tree.
+#   - The `media` SMB share vetoes the name (media.nix), so the share, which
+#     forces user n8, never serves it.
+# What does not: the bits and ACLs of anything beneath the folder. Nothing
+# here sets or checks them, so a child moved in with an ACL keeps it, and is
+# private only because of its parent. Nor is the folder re-checked between
+# boots: a hand chmod or setfacl on it lasts until the next boot. And root,
+# and so restic, reads it all.
 
 { pkgs, ... }:
 
 let
-  dest = "/srv/media/principal";
+  dir = "/srv/media/principal";
+  mount = "/srv/media";
   alert = import ./alert.nix { inherit pkgs; };
-  restic = "restic-backups-media.service";
 in
 {
-  # tmpfiles makes the folder, never the script (below). 0700, not the 0770
-  # the media-acl-mask check wants under /srv/media: that is for the group's
-  # folders, and the check leaves this one out.
-  systemd.tmpfiles.rules = [ "d ${dest} 0700 n8 users -" ];
-
-  systemd.services.principal-state = {
-    description = "Copy Claude sessions' working state to ${dest}";
-    # The footgun of media.nix: without the bulk SSD, this would write the
-    # copy into an empty /srv/media on the root disk, beside the original.
-    after = [ "srv-media.mount" "systemd-tmpfiles-setup.service" ];
-    requires = [ "srv-media.mount" ];
-    unitConfig.OnFailure = "principal-state-failed.service";
+  # At boot, a check of the folder itself, touching nothing beneath it. It
+  # fails, and alerts, when:
+  #   - /srv/media is not mounted, or the folder is not on that volume;
+  #   - the folder is missing, is a link or not a folder, or is not n8's;
+  #     then nothing is changed;
+  #   - the folder's mode is not 0700, or it carries an ACL or a default ACL;
+  #     then it is first set to 0700 with no ACL, and still alerts, since
+  #     something put them there.
+  # Never creates the folder. Not ordered on media-acl, which prunes the
+  # folder and so never races this.
+  systemd.services.principal-private = {
+    description = "Check ${dir} is private to n8: no ACL, mode 0700";
+    # After=, not Requires=: with the bulk SSD absent, a Requires= would hold
+    # this back as a failed dependency, and whether that starts OnFailure is
+    # not relied on here. Without it, this runs, finds /srv/media not
+    # mounted, fails, logs why and alerts.
+    after = [ "srv-media.mount" "local-fs.target" ];
+    wantedBy = [ "multi-user.target" ];
+    unitConfig.OnFailure = "principal-private-failed.service";
     serviceConfig = {
       Type = "oneshot";
+      RemainAfterExit = true;
+      # n8, not root: the folder is n8's, so n8 can do all of this, and a
+      # folder of anyone else's fails here rather than being changed.
       User = "n8";
       Group = "users";
-      UMask = "0077";
-      # A oneshot waits forever by default, and restic waits on this one
-      # (After=, below): a hung copy would hold the backup with it. A normal
-      # run takes seconds, so 15 minutes is far past any real copy; past
-      # it the run is killed, fails and alerts, and restic goes ahead.
-      TimeoutStartSec = "15min";
-      # Kept apart from restic, which exits 3 (a failure, and an alert) when
-      # a file it listed is gone by the time it reads it, as rsync's renames
-      # and --delete do here: the 2026-09-26 false alarm, for staging. Two
-      # halves, because systemd orders queued jobs but not a job against a
-      # unit already running. While restic runs (it is "activating" for its
-      # whole run, being a oneshot), this condition skips the hour: a skip,
-      # not a failure, and the next hour copies. While this runs, restic
-      # waits (its After=, below). No lock file: restic runs as root and
-      # this as n8, and ordering needs no shared path.
-      ExecCondition = pkgs.writeShellScript "principal-state-not-during-restic" ''
-        state=$(${pkgs.systemd}/bin/systemctl show -P ActiveState ${restic})
-        case "$state" in
-          activating|active|deactivating|reloading) exit 1 ;;
-        esac
-      '';
     };
-    path = [ pkgs.rsync pkgs.coreutils pkgs.findutils pkgs.acl ];
-    # Arguments, not constants, so a run by hand can aim at a scratch copy:
-    # the destination, and the home the sources are under.
-    scriptArgs = "${dest} /home/n8";
+    path = [ pkgs.coreutils pkgs.acl pkgs.util-linux ];
+    # Arguments, not constants, so a run by hand can aim at a scratch folder:
+    # the folder, and the mount it must be on.
+    scriptArgs = "${dir} ${mount}";
     script = ''
-      shopt -s nullglob
-      dest=$1 home=$2
-
-      # Never create the destination (tmpfiles does), so that a run with
-      # the SSD missing or the folder gone fails here and alerts, rather
-      # than making a folder that inherits the media group's ACL.
-      if [ ! -d "$dest" ] || [ -L "$dest" ] \
-        || [ "$(stat -c '%U %a' "$dest")" != "$(id -un) 700" ]; then
-        echo "$dest: not a folder of $(id -un) with mode 0700; not copying" >&2
+      dir=$1 mount=$2
+      if ! mountpoint -q "$mount"; then
+        echo "$mount: not mounted" >&2
         exit 1
       fi
-      setfacl -b -k "$dest"
-
-      # copy SRC LEAF: SRC's contents into $dest/LEAF. A source missing or
-      # empty is skipped, never mirrored as empty: a project with no memory
-      # yet, a session with no scratch, or a tree wiped or re-made, whose
-      # copy is then what is left. --max-delete: the largest tree is a few
-      # thousand entries, so a thousand deletions in one hour is most of it,
-      # more like a wipe than work; rsync stops deleting and exits 25, which
-      # fails the run and alerts. It slows a wipe and raises the alarm, but
-      # does not stop it: each hour deletes the next thousand, so the copy
-      # catches up by itself (alerting, no LAST-BACKUP, until it has), and
-      # the daily restic snapshot is the real floor. After a deliberate
-      # cleanup, a run of the rsync line by hand without the limit clears it
-      # at once. Exit 24 (a file vanished mid-copy) is a
-      # live session writing; the next hour's run picks it up.
-      copy() {
-        if [ ! -d "$1" ] || [ -z "$(ls -A "$1")" ]; then
-          echo "skipped, missing or empty: $1"
-          return 0
-        fi
-        mkdir -p "$dest/$2"
-        rc=0
-        rsync -a --delete --max-delete=1000 --chmod=D700,F600 "$1/" "$dest/$2/" || rc=$?
-        [ "$rc" -eq 0 ] || [ "$rc" -eq 24 ] || { echo "rsync exit $rc: $1" >&2; return 1; }
-      }
-
-      # One failed source does not stop the others; the run still fails.
-      failed=0
-      copy "$home/natb1/CanonDB/.work" CanonDB-work || failed=1
-      copy "$home/.claude/principal" claude-principal || failed=1
-      for m in "$home"/.claude/projects/*/memory; do
-        copy "$m" "memory/$(basename "$(dirname "$m")")" || failed=1
-      done
-      for s in "$home"/.claude/jobs/*/tmp/speaker; do
-        copy "$s" "session-scratch/$(basename "$(dirname "$(dirname "$s")")")/speaker" || failed=1
-      done
-
-      # The whole tree, whoever made each part (the parents mkdir made,
-      # earlier hand copies): no ACL entry, folders 0700, files 0600. Only
-      # what differs is changed: a chmod changes ctime, and restic reads
-      # again every file whose ctime moved.
-      setfacl -R -b -k "$dest"
-      find "$dest" -type d ! -perm 700 -exec chmod 700 {} +
-      find "$dest" -type f ! -perm 600 -exec chmod 600 {} +
-
-      [ "$failed" -eq 0 ] || exit 1
-      date -u +%Y-%m-%dT%H:%M:%SZ > "$dest/LAST-BACKUP.new"
-      chmod 600 "$dest/LAST-BACKUP.new"
-      mv "$dest/LAST-BACKUP.new" "$dest/LAST-BACKUP"
+      if [ ! -d "$dir" ] || [ -L "$dir" ]; then
+        echo "$dir: missing, or not a folder" >&2
+        exit 1
+      fi
+      if [ "$(stat -c %d "$dir")" != "$(stat -c %d "$mount")" ]; then
+        echo "$dir: not on the volume mounted at $mount" >&2
+        exit 1
+      fi
+      if [ "$(stat -c %U "$dir")" != "$(id -un)" ]; then
+        echo "$dir: owned by $(stat -c %U "$dir"), not $(id -un)" >&2
+        exit 1
+      fi
+      bad=0
+      if [ "$(stat -c %a "$dir")" != 700 ]; then
+        echo "$dir: mode $(stat -c %a "$dir"), set to 700" >&2
+        bad=1
+      fi
+      # --skip-base prints nothing unless an ACL or default ACL is there.
+      if [ -n "$(getfacl --absolute-names --skip-base "$dir")" ]; then
+        echo "$dir: carried an ACL, removed" >&2
+        bad=1
+      fi
+      # -b: every ACL entry; -k: the default ACL. The folder only, not -R.
+      setfacl -b -k "$dir"
+      chmod 0700 "$dir"
+      exit "$bad"
     '';
   };
 
-  # The other half of keeping the two apart (ExecCondition, above).
-  systemd.services.restic-backups-media.after = [ "principal-state.service" ];
-
-  # Persistent, because desk sleeps: an hour missed while suspended runs on
-  # wake.
-  systemd.timers.principal-state = {
-    wantedBy = [ "timers.target" ];
-    timerConfig = {
-      OnCalendar = "hourly";
-      Persistent = true;
-    };
-  };
-
   # The alert, as for restic and the scrub (alert.nix): mail and a pop-up.
-  systemd.services.principal-state-failed = {
-    description = "Alert: principal-state failed";
+  # Unlike theirs, the check runs early in boot, seconds before the network
+  # is up, so the alert waits for network-online.target and the mail can go
+  # out. On the alert, not the check, so the check itself is not delayed.
+  # The pop-up stays best-effort: it needs n8's session bus and a
+  # notification daemon, which at boot may not be there yet; the mail is the
+  # alert that counts.
+  systemd.services.principal-private-failed = {
+    description = "Alert: principal-private failed";
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
     serviceConfig.Type = "oneshot";
     script = alert {
-      unit = "principal-state";
-      subject = "desk: copy of Claude sessions' state failed";
-      app = "principal-state";
-      title = "Copy of Claude sessions' state failed";
+      unit = "principal-private";
+      subject = "desk: ${dir} is not as it should be";
+      app = "principal-private";
+      title = "${dir} is not as it should be";
     };
   };
 }
