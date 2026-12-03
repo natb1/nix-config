@@ -286,19 +286,36 @@
           wow-desk-refresh-unit =
             let
               lib = nixpkgs.lib;
-              hm = self.nixosConfigurations.desk.config.home-manager.users.n8;
+              c = self.nixosConfigurations.desk.config;
+              hm = c.home-manager.users.n8;
               unit = n: hm.xdg.configFile."systemd/user/${n}".source;
               script = lib.head (lib.splitString " " (lib.head (lib.toList
                 hm.systemd.user.services.wow-desk-refresh.Service.ExecStart)));
+              # No timer on desk's WoW services (your request of 2026-12-03:
+              # "nothing should be running on a periodic cron").
+              wowTimers = lib.filter (n: lib.hasPrefix "wow-" n) (lib.attrNames hm.systemd.user.timers)
+                ++ lib.filter (n: n == "fpl-history" || lib.hasPrefix "wow-" n) (lib.attrNames c.systemd.user.timers);
             in
             pkgs.runCommand "wow-desk-refresh-unit" { nativeBuildInputs = [ pkgs.jq ]; } ''
               fail() { echo "wow-desk-refresh: $*" >&2; exit 1; }
               svc=${unit "wow-desk-refresh.service"}
-              timer=${unit "wow-desk-refresh.timer"}
               grep -qx 'NoNewPrivileges=true' "$svc" || fail "NoNewPrivileges is not set"
               grep '^Environment=PATH=' "$svc" | grep -q /run/wrappers && fail "PATH has /run/wrappers"
-              grep -qx 'OnCalendar=\*-\*-\* \*:50:00' "$timer" || fail "the fallback timer is not at :50"
-              grep -qx 'Persistent=true' "$timer" || fail "the fallback timer is not Persistent"
+              ${lib.optionalString (wowTimers != [ ]) "fail 'timers left: ${lib.concatStringsSep " " wowTimers}'"}
+              # Once at login instead: the refresh, the collections and the TSM copy.
+              grep -qx 'WantedBy=default.target' ${unit "wow-desk-login.service"} || fail "wow-desk-login is not started at login"
+              login=$(sed -n 's/^ExecStart=//p' ${unit "wow-desk-login.service"})
+              for u in wow-desk-collect-snapshot wow-sales-rp wow-desk-refresh wow-tsm-sync; do
+                grep -qF "$u.service" "$login" || fail "wow-desk-login does not start $u"
+              done
+              # A new realm or character is watched at once.
+              grep -q '^PathChanged=.*/WTF/Account/%I$' ${unit "wow-desk-refresh-acct@.path"} || fail "no per-account directory path template"
+              grep -qx 'Unit=wow-desk-refresh-accounts.service' ${unit "wow-desk-refresh-acct@.path"} || fail "the account path starts another unit"
+              grep -qx 'Unit=wow-desk-refresh-accounts.service' ${unit "wow-desk-refresh-realm@.path"} || fail "the realm path starts another unit"
+              # Desk is the record: an unchanged trigger is a no-op, and the
+              # alerts re-run on any input that changed during the run.
+              grep -qF 'state/desk-inputs' ${script} || fail "no desk-mode no-op on unchanged inputs"
+              grep -qF 'state/alerts-inputs' ${script} || fail "the alerts' inputs are not recorded"
               grep -q '^PathChanged=.*/%I/SavedVariables/ForeverPlanLog.lua$' ${unit "wow-desk-refresh-sv@.path"} ||
                 fail "no per-account path template"
               grep -q '^PathChanged=.*/%I/SavedVariables/GearQuestForever.lua$' ${unit "wow-desk-refresh-gq@.path"} ||
@@ -331,8 +348,6 @@
               grep -q '^PathChanged=.*/\.local/state/wow-sales-rp/days$' ${unit "wow-desk-refresh-sales.path"} ||
                 fail "new sales counts do not trigger the refresh"
               grep -qx 'Unit=wow-desk-refresh.service' ${unit "wow-desk-refresh-sales.path"} || fail "the sales path starts another unit"
-              grep -qx 'OnCalendar=\*:0/5' ${unit "wow-desk-refresh-main.timer"} || fail "main is not checked every 5 minutes"
-              grep -qx 'NoNewPrivileges=true' ${unit "wow-desk-refresh-main.service"} || fail "the main check has no NoNewPrivileges"
               grep -q '^PathChanged=.*/\.local/state/wow-desk-refresh/snapshot$' ${unit "wow-sales-rp.path"} ||
                 fail "a new snapshot does not start the sales collector"
               # Claude blocked, and the poller's finish check.
@@ -502,6 +517,11 @@
                       mkdir -p "$WOW_DESK_REFRESH_STATE/mail-spool/sent"
                       echo mail >"$WOW_DESK_REFRESH_STATE/mail-spool/sent/$(date +%s%N)-health.eml"
                       rm -f "$STUB/alerts-health"
+                    fi
+                    # A game save lands while the alerts run.
+                    if [ -e "$STUB/save-in-alerts" ]; then
+                      echo saved-during-the-alerts >"$WOW_DESK_REFRESH_ACCOUNTS/A/SavedVariables/ForeverPlanLog.lua"
+                      rm -f "$STUB/save-in-alerts"
                     fi
                     # The alerts stopped (exit 3) while the file exists.
                     if [ -s "$STUB/alerts-rc" ]; then exit "$(cat "$STUB/alerts-rc")"; fi
@@ -811,6 +831,41 @@
               go steps --no-alerts
               grep '^session ' "$STUB/log" | head -1 | grep -qx 'session desk-refresh-fast-[0-9]*' ||
                 fail "the fast session under v3 did not get the Gmail settings"
+
+              # ── Desk is the record (no timers, 2026-12-03) ──
+              echo '{"master": "desk"}' >"$WOW_DESK_REFRESH_STORE/master.json"
+              export WOW_DESK_REFRESH_APPDATA=$TMPDIR/AppData.lua
+              tsm() { printf 'LoadData("AUCTIONDB_REGION_SALE","Forever-US",[[return {downloadTime=%s,fields={}}]])\n' "$1" >"$WOW_DESK_REFRESH_APPDATA"; }
+              tsm 100
+              go none
+              grep -q 'desk_refresh.py alerts --tables' "$STUB/log" || fail "desk mode ran no alerts on new inputs"
+              grep -q '^session ' "$STUB/log" && fail "desk mode started a session"
+              # Nothing new (a login, a retry's stamp): nothing runs.
+              go none
+              grep -q 'desk_refresh.py alerts' "$STUB/log" && fail "desk mode ran the alerts with no input changed"
+              grep -q 'no input changed since the last alerts run' "$TMPDIR/out.txt" || fail "no no-op message"
+              # TSM rewrites AppData.lua with the same download: nothing runs.
+              touch -d '+1 minute' "$WOW_DESK_REFRESH_APPDATA"
+              go none
+              grep -q 'desk_refresh.py alerts' "$STUB/log" && fail "a TSM rewrite with the same download ran the alerts"
+              # A new download: the alerts.
+              tsm 200
+              go none
+              [ "$(grep -c 'desk_refresh.py alerts' "$STUB/log")" = 1 ] || fail "a new TSM download ran not one alerts run"
+              # A game save while the alerts run: they run again before the exit.
+              save save9 none
+              touch "$STUB/save-in-alerts"
+              go none
+              [ "$(grep -c 'desk_refresh.py alerts' "$STUB/log")" = 2 ] || fail "a save during the alerts ran no second alerts run"
+              go none
+              grep -q 'desk_refresh.py alerts' "$STUB/log" && fail "a handled save ran the alerts again"
+              # A merge on main: the alerts on its code.
+              commit '# desk refresh steps v2' '# desk refresh steps v3' '# desk refresh fast steps v1' '# desk refresh quick steps v1' '# desk refresh alerts v1' '# merged'
+              go none
+              [ "$(grep -c 'desk_refresh.py alerts' "$STUB/log")" = 1 ] || fail "a merge ran not one alerts run"
+              # --force: the alerts regardless.
+              go none --force
+              grep -q 'desk_refresh.py alerts' "$STUB/log" || fail "--force ran no alerts in desk mode"
               touch "$out"
             '';
           # desk's Claude-free collection (hosts/desk/home/wow-desk-collect.nix):
@@ -825,22 +880,21 @@
               fail() { echo "wow-desk-collect: $*" >&2; exit 1; }
               for c in snapshot ahl health; do
                 case $c in
-                  snapshot) svc=${unit "wow-desk-collect-snapshot.service"} timer=${unit "wow-desk-collect-snapshot.timer"} ;;
-                  ahl) svc=${unit "wow-desk-collect-ahl.service"} timer=${unit "wow-desk-collect-ahl.timer"} ;;
-                  health) svc=${unit "wow-desk-collect-health.service"} timer=${unit "wow-desk-collect-health.timer"} ;;
+                  snapshot) svc=${unit "wow-desk-collect-snapshot.service"} ;;
+                  ahl) svc=${unit "wow-desk-collect-ahl.service"} ;;
+                  health) svc=${unit "wow-desk-collect-health.service"} ;;
                 esac
                 grep -qx 'NoNewPrivileges=true' "$svc" || fail "$c: NoNewPrivileges is not set"
                 grep -qx 'Type=oneshot' "$svc" || fail "$c: not a oneshot"
                 grep -qx "ExecStart=/nix/store/[^ ]*/bin/wow-desk-collect $c" "$svc" || fail "$c: ExecStart does not run wow-desk-collect $c"
                 grep -q '^Environment=PATH=.*/run/wrappers' "$svc" && fail "$c: PATH has /run/wrappers"
-                grep -qx 'WantedBy=timers.target' "$timer" || fail "$c: the timer is not enabled"
               done
-              grep -qx 'OnCalendar=\*-\*-\* \*:27,42,57:00' ${unit "wow-desk-collect-snapshot.timer"} || fail "the snapshot timer is not at :27, :42, :57"
-              grep -qx 'AccuracySec=30s' ${unit "wow-desk-collect-snapshot.timer"} || fail "the snapshot timer's accuracy is not 30s"
-              grep -qx 'Persistent=true' ${unit "wow-desk-collect-snapshot.timer"} || fail "the snapshot timer is not Persistent"
-              grep -qx 'OnCalendar=\*-\*-\* 00/3:07:00' ${unit "wow-desk-collect-ahl.timer"} || fail "the AHledger timer is not every 3 hours at :07"
+              ${nixpkgs.lib.optionalString (builtins.any (n: nixpkgs.lib.hasPrefix "wow-desk-collect" n) (builtins.attrNames hm.systemd.user.timers))
+                "fail 'a collection timer is left (2026-12-03: every run follows an event)'"}
               grep -qx 'TimeoutStartSec=30min' ${unit "wow-desk-collect-ahl.service"} || fail "the AHledger run has no 30-minute timeout"
-              grep -qx 'OnCalendar=\*-\*-\* \*:17:00' ${unit "wow-desk-collect-health.timer"} || fail "the health check is not hourly at :17"
+              # AHledger, chained to the snapshot event (<store>/ahl-due).
+              grep -q '^PathChanged=.*/\.local/state/wow-store/ahl-due$' ${unit "wow-desk-collect-ahl.path"} || fail "ahl-due does not start AHledger"
+              grep -qx 'Unit=wow-desk-collect-ahl.service' ${unit "wow-desk-collect-ahl.path"} || fail "the AHledger path starts another unit"
               p=${unit "wow-desk-collect-snapshot.path"}
               grep -q '^PathChanged=.*/\.local/state/wow-desk-refresh/snapshot$' "$p" || fail "the snapshot stamp does not start the collection"
               grep -qx 'Unit=wow-desk-collect-snapshot.service' "$p" || fail "the snapshot path starts another unit"
@@ -902,6 +956,21 @@
               run snapshot
               grep -q -- --publish "$STUB_LOG" && fail "the snapshot got --publish"
               rm "$TMPDIR/store/ahl-publish"
+              # A main whose desk_collect.py writes no ahl-due: the snapshot run
+              # starts AHledger itself (no run for 6 hours); a newer one does not.
+              grep -q 'AHledger last ran over 6 hours ago' "$TMPDIR/out.txt" || fail "an older main's snapshot run did not start AHledger"
+              mkdir -p "$TMPDIR/ahl"
+              touch "$TMPDIR/ahl/last_run.txt"
+              run snapshot
+              grep -q 'AHledger last ran' "$TMPDIR/out.txt" && fail "AHledger started though it ran just now"
+              # A stamp rewritten during the run: one more run.
+              mkdir -p "$TMPDIR/refresh"
+              printf 'import os, sys\nopen(os.environ["STUB_LOG"], "a").write(" ".join(sys.argv[1:]) + "\\n")\n# --ahl-every-h\nst = os.environ["WOW_DESK_COLLECT_REFRESH"] + "/snapshot"\nif not os.path.exists(st): open(st, "w").write("x")\n' >"$TMPDIR/src/forever/t52p/desk_collect.py"
+              git -C "$TMPDIR/src" commit -qam stamp
+              rm -f "$TMPDIR/ahl/last_run.txt"
+              run snapshot
+              [ "$(grep -c '^snapshot ' "$STUB_LOG")" = 2 ] || fail "a stamp changed during the run got no second run: $(cat "$STUB_LOG")"
+              grep -q 'AHledger last ran' "$TMPDIR/out.txt" && fail "a main that writes ahl-due got the fallback start"
               run health
               [ "$(cat "$STUB_LOG")" = "health --root $TMPDIR/store --spool $TMPDIR/refresh/mail-spool --recipient-file $TMPDIR/refresh/recipient" ] ||
                 fail "health: $(cat "$STUB_LOG")"
