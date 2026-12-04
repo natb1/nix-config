@@ -27,6 +27,7 @@
     ./claude-code.nix
     ./claude-daemon.nix
     ./claude-plugins.nix
+    ./claude-subagents.nix
     ./direnv.nix
     ./gh.nix
     ./git.nix
