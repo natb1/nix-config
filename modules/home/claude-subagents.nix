@@ -28,8 +28,25 @@
         checks, worked examples recomputed on real data, the seams between
         packages, API lookups. The top-tier judge then reads the diff and
         that evidence, and recomputes formulas itself only for subtle
-        packages. One judge per layer covers the non-subtle packages
-        together; a subtle package keeps its own.
+        packages. One judge per layer reads the whole layer's diff before
+        the merge; no judge per wave or per package. A subtle package gets
+        its own verifier, which fixes what it finds, and no second judge on
+        top of that.
+      - Put review where it finds things. After each layer, count what each
+        kind of pass found (blockers, real fixes, notes only). A pass that
+        mostly confirms the one before it is dropped; a pass that finds real
+        errors (usually the design review and the scripted checks) is kept
+        whatever it costs. A slip in a plain package may then surface at the
+        layer review, one wave later: accept that.
+      - Fewer, larger merges. A unit that computes something and the unit
+        that only displays it, in the same files, are one build and one
+        merge. Each layer's switch-on still gets its own wave, so a
+        regression points at one layer.
+      - Reference docs are written once at the end of the build, not per
+        layer; each merge carries only a short entry in the record and the
+        current-state file, written by the session itself.
+      - A small design that leans on one already reviewed gets a draft and
+        an adversarial review only; the session revises and cuts it.
       - Keep top-tier usage low: have the middle tier compile one short brief
         file per package (the relevant design sections, the user's own words,
         notes from earlier layers) so top-tier agents read that and the diff,
@@ -55,13 +72,19 @@
           grep for the section and read only that range.
         - Checks that need no judgement (the test suite, old output
           reproduced, forbidden-word searches) run once per wave as one
-          script, not once per package by an agent.
+          script, not once per package by an agent. A building agent runs
+          only its own package's tests; the full suite runs once per wave,
+          its files in parallel.
+        - Most of a build's clock time is agents waiting on the model, not
+          local commands: to go faster, cut agents and turns before tuning
+          the shell.
         - A judge reads the diff and the verifier's report, and other code
           only where a finding needs it.
         - Call a package subtle only when it changes a formula or a fitted
           model; flags, exports, pages and UI are not subtle.
         - Measure after a large build (turns, context size and output per
-          agent, from the transcripts) and adjust these numbers.
+          agent, time waiting on the model against time in commands, from
+          the transcripts) and adjust these numbers.
     - A repository whose record or reference file has grown past about
       100 KB gets a short current-state file (a few KB: the rules in force,
       what is live, the open items, a map of headings into the large file)
