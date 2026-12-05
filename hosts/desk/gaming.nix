@@ -13,7 +13,7 @@
 # unfreePredicate. A second allowUnfreePredicate here would silently replace
 # that one (or be replaced by it), not add to it.
 
-{ lib, pkgs, ... }:
+{ config, lib, pkgs, ... }:
 
 let
   # TSM's price data: the TradeSkillMaster addon reads it from
@@ -526,6 +526,12 @@ in
   hardware.openrazer.enable = true;
   hardware.openrazer.users = [ "n8" ];
   services.input-remapper.enable = true;
+  # The service alone injects nothing: a preset set to autoload starts only
+  # when something asks for it. Upstream's login entry does (stop-all, then
+  # autoload), and niri runs XDG autostart; without it the Tartarus sent its
+  # raw keys after a reboot (key 04 pressed 4 instead of keypad +).
+  home-manager.users.n8.xdg.configFile."autostart/input-remapper-autoload.desktop".source =
+    "${config.services.input-remapper.package}/share/applications/input-remapper-autoload.desktop";
 
   # The subvolume under /srv/games (disko.nix), created on first boot of a
   # generation that has it, as nofail cannot stand in for a missing one:
