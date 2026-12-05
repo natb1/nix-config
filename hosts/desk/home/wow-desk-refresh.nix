@@ -46,6 +46,15 @@
 #   and waits. It reads ~/.config/blizzard/credentials and keeps its token in
 #   memory only.
 #
+# ── The shared window ─────────────────────────────────────────────────────────
+#
+# The desk view saves the window chosen on its pages in desk's local store
+# (P/prefs/win.json). wow-prefs-lua.path watches that file and
+# wow-prefs-lua.service runs wow-plan's `prefs_sync.py lua`, which rewrites
+# the ForeverPlanLog addon's Prefs.lua, so a click on the page reaches the
+# game at its next /reload without waiting for a refresh. The refresh itself
+# writes the same file on every run; this unit only makes it seconds.
+#
 # ── No timers ─────────────────────────────────────────────────────────────────
 #
 # Your request of 2026-12-03, verbatim: "Make sure the design produces real
@@ -304,6 +313,10 @@ let
   spool = "${stateDir}/mail-spool";
   snapshotState = "${config.home.homeDirectory}/.local/state/wow-desk-refresh-snapshot";
   step = "python3 -I forever/t52p/desk_refresh.py";
+  # The shared window (see above).
+  prefsState = "${config.home.homeDirectory}/.local/state/wow-prefs-lua";
+  prefsRecord = "${store}/P/prefs/win.json";
+  prefsOut = "${forever}/Interface/AddOns/ForeverPlanLog/Prefs.lua";
 
   # Stable anchors only, as in claude-daemon.nix; no /run/wrappers/bin.
   path = lib.concatStringsSep ":" (lib.unique [
@@ -1111,6 +1124,26 @@ let
       done
     '';
   };
+  # The shared window (see "The shared window" above): wow-plan's
+  # prefs_sync.py, copied from origin/main into its own state directory and
+  # run from there, like the snapshot watcher.
+  prefsLua = pkgs.writeShellApplication {
+    name = "wow-prefs-lua";
+    runtimeInputs = [ pkgs.coreutils pkgs.git pkgs.python3 ];
+    text = ''
+      own=${lib.escapeShellArg prefsState}
+      mkdir -p "$own"
+      src="$own/prefs_sync.py"
+      if git -C ${repo} show origin/main:forever/t52p/prefs_sync.py >"$src.new" 2>/dev/null; then
+        mv -f "$src.new" "$src"
+      else
+        rm -f "$src.new"
+        echo "forever/t52p/prefs_sync.py is not on wow-plan's main yet"
+        exit 0
+      fi
+      exec python3 -I "$src" lua --record ${lib.escapeShellArg prefsRecord} --out ${lib.escapeShellArg prefsOut}
+    '';
+  };
   # wow-desk-login (see "No timers" above): each desk service once at login,
   # so a boot catches up on what it missed. Each start on its own: a unit
   # another module did not define is skipped.
@@ -1217,6 +1250,27 @@ in
     Path = {
       PathChanged = salesDays;
       Unit = "wow-desk-refresh.service";
+    };
+    Install.WantedBy = [ "default.target" ];
+  };
+
+  systemd.user.services.wow-prefs-lua = {
+    Unit = {
+      Description = "Write the shared window from desk's local store into the game's Prefs.lua";
+      RequiresMountsFor = [ "/srv/games" "/srv/git" ];
+    };
+    Service = {
+      Type = "oneshot";
+      ExecStart = "${prefsLua}/bin/wow-prefs-lua";
+      NoNewPrivileges = true;
+    };
+  };
+
+  systemd.user.paths.wow-prefs-lua = {
+    Unit.Description = "Watch the shared window in desk's local store";
+    Path = {
+      PathChanged = prefsRecord;
+      Unit = "wow-prefs-lua.service";
     };
     Install.WantedBy = [ "default.target" ];
   };
