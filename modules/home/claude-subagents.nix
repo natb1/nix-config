@@ -39,5 +39,37 @@
         updates.
       - Retry once an agent that returns nothing, and never review an
         implementation that did not report.
+      - Keep every agent's token use low. The cost of an agent is its number
+        of turns times the size of its context, since each turn re-reads
+        everything collected so far.
+        - Size packages so one agent finishes in about 60 turns and touches
+          at most about three large files; split anything bigger.
+        - Briefs are at most about 6 KB and point to design sections and
+          code by file and line range; they never restate them. A mechanical
+          package needs no brief step: its package entry is the brief.
+        - Tell agents to edit files in place (no generated patch scripts),
+          to keep a helper script in one file and rerun it (no repeated
+          inline scripts), to cap command output (tail, grep, counts; logs
+          go to files), and to send independent tool calls together.
+        - Name the repository's very large files in the task and say to
+          grep for the section and read only that range.
+        - Checks that need no judgement (the test suite, old output
+          reproduced, forbidden-word searches) run once per wave as one
+          script, not once per package by an agent.
+        - A judge reads the diff and the verifier's report, and other code
+          only where a finding needs it.
+        - Call a package subtle only when it changes a formula or a fitted
+          model; flags, exports, pages and UI are not subtle.
+        - Measure after a large build (turns, context size and output per
+          agent, from the transcripts) and adjust these numbers.
+    - A repository whose record or reference file has grown past about
+      100 KB gets a short current-state file (a few KB: the rules in force,
+      what is live, the open items, a map of headings into the large file)
+      that its CLAUDE.md names as the file to read first; the large file
+      stays whole and is read by section. Keep the short file current in
+      the same commit as each change it describes.
+    - Work that runs long in the background can be lost to a restart: commit
+      work in progress to the session branch at each stage boundary, and
+      have agents write their files early and improve them.
   '';
 }
