@@ -626,7 +626,10 @@ let
           claude rm "$i" >/dev/null 2>&1 || true
         done
         git -C "$repo" fetch --quiet origin main
-        if git -C "$repo" worktree list --porcelain | grep -qxF "worktree $wt"; then
+        # grep without -q reads the whole list: -q exits at the match, git
+        # dies of SIGPIPE on the worktrees listed after it, and pipefail
+        # turns that into "not a worktree".
+        if git -C "$repo" worktree list --porcelain | grep -xF "worktree $wt" >/dev/null; then
           git -C "$wt" checkout --quiet --force --detach origin/main
           git -C "$wt" clean -ffdxq
         else

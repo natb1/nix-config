@@ -574,6 +574,19 @@
               [ "$(grep -c 'desk_refresh.py fast' "$STUB/log")" = 1 ] || fail "fast ran more than once for one snapshot"
               [ ! -e "$WOW_DESK_REFRESH_STATE/fast/steps.txt" ] || fail "steps.txt was left behind"
 
+              # 2000 worktrees listed after $wt (~180 KB of `git worktree
+              # list --porcelain`, no checkouts): the worktree check must read
+              # it all, not let git die of SIGPIPE under pipefail.
+              head=$(git -C "$WOW_DESK_REFRESH_REPO" rev-parse HEAD)
+              for i in $(seq -w 1 2000); do
+                d=$WOW_DESK_REFRESH_REPO/.git/worktrees/z$i
+                mkdir -p "$d" "$TMPDIR/z/$i"
+                echo "$TMPDIR/z/$i/.git" >"$d/gitdir"
+                echo "$head" >"$d/HEAD"
+                echo ../.. >"$d/commondir"
+                echo "gitdir: $d" >"$TMPDIR/z/$i/.git"
+              done
+
               # Nothing changed: nothing runs.
               go steps
               [ ! -s "$STUB/log" ] || fail "an unchanged source ran something"
@@ -583,6 +596,9 @@
               go fail
               grep -q 'desk_refresh.py fast' "$STUB/log" || fail "fast did not run"
               [ "$(grep -c '^session desk-refresh-[0-9]' "$STUB/log")" = 1 ] || fail "a failing fast stopped the full session"
+              grep -q 'is not a worktree of' "$TMPDIR/out.txt" && fail "many worktrees listed after \$wt: $(cat "$TMPDIR/out.txt")"
+              [ "$(git -C "$WOW_DESK_REFRESH_REPO" worktree list --porcelain | grep -c '^worktree ')" = 2002 ] ||
+                fail "the 2000 worktrees after \$wt were not all listed"
 
               # --force with the snapshot fast already ran on: no fast, the full session.
               go steps --force
