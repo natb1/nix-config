@@ -55,6 +55,24 @@
 # game at its next /reload without waiting for a refresh. The refresh itself
 # writes the same file on every run; this unit only makes it seconds.
 #
+# ── The stock fast path ───────────────────────────────────────────────────────
+#
+# A game save should show its holdings in the Forever AH addon one /reload
+# later, not after the full refresh's minute or two (wow-plan contract51
+# "Desk's stock fast path"). wow-desk-stock-fast@<account>.path watches each
+# account's ForeverPlanLog.lua (started by wow-desk-refresh-accounts, like
+# wow-desk-refresh-sv@) and starts wow-desk-stock-fast.service, which runs
+# wow-plan's `desk_refresh.py stock-fast` from the refresh's worktree: a
+# pruned read of the saves' holdings and a rewrite of only those in the
+# addon's Data.lua, a few seconds, no session. desk_refresh.py takes its own
+# locks (stock-fast.lock for the read, ah-data.lock for the Data.lua write,
+# never both at once, at most 120 seconds each), so it never fights the
+# alerts run; it does nothing when no save is newer than the last one it
+# read. A oneshot never runs twice at once: a save during its run is folded
+# into it, so the script runs it again (three times at most) while a save
+# is newer than its start. Best effort: the full refresh follows on its own
+# trigger. Logs: `journalctl --user -u wow-desk-stock-fast`.
+#
 # ── No timers ─────────────────────────────────────────────────────────────────
 #
 # Your request of 2026-12-03, verbatim: "Make sure the design produces real
@@ -1103,6 +1121,8 @@ let
         watch "wow-desk-refresh-sv@$(systemd-escape "$acct").path"
         # A new realm directory in the account: this service again.
         watch "wow-desk-refresh-acct@$(systemd-escape "$acct").path"
+        # The stock fast path (see above) on the same file.
+        watch "wow-desk-stock-fast@$(systemd-escape "$acct").path"
         # The price history's archive of the account's ForeverPlanLog.lua
         # (tsm-history.nix); not fatal where that module is absent.
         watch "fpl-history@$(systemd-escape "$acct").path" || true
@@ -1142,6 +1162,30 @@ let
         exit 0
       fi
       exec python3 -I "$src" lua --record ${lib.escapeShellArg prefsRecord} --out ${lib.escapeShellArg prefsOut}
+    '';
+  };
+  # The stock fast path (see above): `desk_refresh.py stock-fast` from the
+  # refresh's worktree, as the alerts run it, again while a save landed
+  # during the run (three runs at most).
+  stockFast = pkgs.writeShellApplication {
+    name = "wow-desk-stock-fast";
+    runtimeInputs = [ pkgs.coreutils pkgs.findutils pkgs.gnugrep ];
+    text = ''
+      wt=${lib.escapeShellArg worktree}
+      if ! grep -qF 'sub.add_parser("stock-fast")' "$wt/forever/t52p/desk_refresh.py" 2>/dev/null; then
+        echo "the desk refresh's worktree has no stock fast path yet; the full refresh puts the holdings in"
+        exit 0
+      fi
+      newest() {
+        find ${lib.escapeShellArg accounts} -mindepth 3 -maxdepth 3 -path '*/SavedVariables/ForeverPlanLog.lua' \
+          -printf '%T@\n' 2>/dev/null | sort -n | tail -1
+      }
+      for pass in 1 2 3; do
+        before=$(newest)
+        (cd "$wt" && python3 -I forever/t52p/desk_refresh.py stock-fast) || echo "stock-fast exited $?; the full refresh puts the holdings in"
+        [ "$(newest)" != "$before" ] || exit 0
+        [ "$pass" = 3 ] || echo "a save landed during the run; again"
+      done
     '';
   };
   # wow-desk-login (see "No timers" above): each desk service once at login,
@@ -1280,6 +1324,32 @@ in
     Path = {
       PathChanged = "${accounts}/%I/SavedVariables/ForeverPlanLog.lua";
       Unit = "wow-desk-refresh.service";
+    };
+  };
+
+  # The stock fast path (see above): one instance per account, started by
+  # wow-desk-refresh-accounts.
+  systemd.user.services.wow-desk-stock-fast = {
+    Unit = {
+      Description = "Put a WoW game save's holdings into the Forever AH addon's data (desk's stock fast path)";
+      RequiresMountsFor = [ "/srv/games" "/srv/git" ];
+    };
+    Service = {
+      Type = "oneshot";
+      ExecStart = "${stockFast}/bin/wow-desk-stock-fast";
+      Environment = [ "PATH=${path}" ];
+      StateDirectory = "wow-desk-refresh";
+      NoNewPrivileges = true;
+      # Three runs of a pruned read and two lock waits of at most 120 s.
+      TimeoutStartSec = "20min";
+    };
+  };
+
+  systemd.user.paths."wow-desk-stock-fast@" = {
+    Unit.Description = "Watch WoW account %I's ForeverPlanLog.lua for desk's stock fast path";
+    Path = {
+      PathChanged = "${accounts}/%I/SavedVariables/ForeverPlanLog.lua";
+      Unit = "wow-desk-stock-fast.service";
     };
   };
 

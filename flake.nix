@@ -319,6 +319,12 @@
               grep -qF 'state/alerts-inputs' ${script} || fail "the alerts' inputs are not recorded"
               grep -q '^PathChanged=.*/%I/SavedVariables/ForeverPlanLog.lua$' ${unit "wow-desk-refresh-sv@.path"} ||
                 fail "no per-account path template"
+              # The stock fast path: each account's save starts it, as a oneshot.
+              grep -q '^PathChanged=.*/%I/SavedVariables/ForeverPlanLog.lua$' ${unit "wow-desk-stock-fast@.path"} ||
+                fail "no per-account stock fast path template"
+              grep -qx 'Unit=wow-desk-stock-fast.service' ${unit "wow-desk-stock-fast@.path"} || fail "the stock fast path starts another unit"
+              grep -qx 'Type=oneshot' ${unit "wow-desk-stock-fast.service"} || fail "the stock fast path is not a oneshot"
+              grep -qx 'NoNewPrivileges=true' ${unit "wow-desk-stock-fast.service"} || fail "the stock fast path has no NoNewPrivileges"
               grep -q '^PathChanged=.*/%I/SavedVariables/GearQuestForever.lua$' ${unit "wow-desk-refresh-gq@.path"} ||
                 fail "no per-character GearQuest path template"
               grep -qF '/*/*/*/SavedVariables/GearQuestForever.lua' ${script} || fail "GearQuest's files are not in the hashes"
