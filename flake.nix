@@ -995,7 +995,7 @@
               [ "$(grep -c '^snapshot ' "$STUB_LOG")" = 2 ] || fail "a stamp changed during the run got no second run: $(cat "$STUB_LOG")"
               grep -q 'AHledger last ran' "$TMPDIR/out.txt" && fail "a main that writes ahl-due got the fallback start"
               run health
-              [ "$(cat "$STUB_LOG")" = "health --root $TMPDIR/store --spool $TMPDIR/refresh/mail-spool --recipient-file $TMPDIR/refresh/recipient" ] ||
+              [ "$(cat "$STUB_LOG")" = "health --root $TMPDIR/store --spool $TMPDIR/refresh/mail-spool --recipient-file $TMPDIR/refresh/recipient --archive-check on" ] ||
                 fail "health: $(cat "$STUB_LOG")"
               rc=0; ${script} other >/dev/null 2>&1 || rc=$?
               [ "$rc" = 2 ] || fail "an unknown subcommand did not exit 2"

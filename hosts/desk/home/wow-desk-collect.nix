@@ -158,7 +158,7 @@ let
           exec python3 -I "$t/desk_collect.py" ahl --tools "$t" --root "$store" --state "$ahl" "''${m52[@]}" "''${pub[@]}"
           ;;
         health)
-          exec python3 -I "$t/desk_collect.py" health --root "$store" --spool "$refresh/mail-spool" --recipient-file "$refresh/recipient"
+          exec python3 -I "$t/desk_collect.py" health --root "$store" --spool "$refresh/mail-spool" --recipient-file "$refresh/recipient" --archive-check on
           ;;
       esac
     '';
