@@ -9,8 +9,14 @@
 {
   home.file.".claude/CLAUDE.md".text = ''
     - Managing subagents on a large build (several packages, or more than one
-      design). "Top tier" is the session's own model, "middle tier" the next
-      one down, "light tier" the cheapest.
+      design), and every launch of a subagent. The tiers are fixed by model,
+      never by the session's own model: "top tier" is Fable, "middle tier"
+      Opus, "light tier" Sonnet or Haiku. A session running on Opus still
+      sends top-tier work to Fable.
+      - Adversarial review is never done by a lower tier than the drafter's.
+        Fable reviews Fable's designs, in a fresh agent that did not draft
+        them: independence comes from a fresh context, not from a different
+        model. Opus never reviews Fable's work.
       - Split the work into packages with disjoint files and delegate each to
         the smallest tier that can do it well.
       - Top tier: the adversarial review of every design, the implementation
