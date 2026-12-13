@@ -51,7 +51,12 @@ in
 {
   services.kavita = {
     enable = true;
-    inherit tokenKeyFile;
+    # settings.TokenKey defaults to the placeholder @token_key@, which the
+    # module's pre-start replaces with this file's contents. Not the old
+    # tokenKeyFile option: it is now a bare rename to settings.TokenKey, so
+    # Kavita took the path itself as the key and refused every login
+    # ("key has '168' bits").
+    credentials.token_key = tokenKeyFile;
     settings.Port = 5000;
   };
 
