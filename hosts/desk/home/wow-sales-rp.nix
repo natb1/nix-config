@@ -52,6 +52,14 @@ let
         echo "forever/t52p/sales_rp.py is not on wow-plan's main yet; nothing to do"
         exit 0
       fi
+      # The module the collector's last step imports from its own directory.
+      # Without it every run saved its counts, then failed before pruning.
+      mod="$state/archive_io.py"
+      if git -C ${repo} show origin/main:forever/t52p/archive_io.py >"$mod.new" 2>/dev/null; then
+        mv -f "$mod.new" "$mod"
+      else
+        rm -f "$mod.new"
+      fi
       # A stamp rewritten during the run (that start was folded into this
       # one): once more, at most three runs.
       rc=0
