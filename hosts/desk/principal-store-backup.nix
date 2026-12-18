@@ -18,8 +18,9 @@
 # copies already made. The daily timer runs it too, on days restic does not.
 #
 # Before the store exists (it is made once, by hand) the unit finds no
-# state.json and exits 0 saying so. With state.json and no store, it fails
-# and alerts: a lost store, not a new one.
+# state.json, or one with no store_id (the plugin's registry shares the
+# file), and exits 0 saying so. With a store_id and no store, it fails and
+# alerts: a lost store, not a new one.
 #
 # Not here: a restic snapshot of store/backup/ alone at each sitting's close
 # (it needs n8 to start a root unit, a privilege design of its own), and the

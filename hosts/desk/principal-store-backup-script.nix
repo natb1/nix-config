@@ -20,11 +20,11 @@
 # refuse when less than twice the store's size plus the write floor is free;
 # after it, fail (and so alert) when less than the warning level is free,
 # keeping the copy.
-{ writeShellApplication, coreutils, findutils, sqlite }:
+{ writeShellApplication, coreutils, findutils, gnugrep, sqlite }:
 
 writeShellApplication {
   name = "principal-store-backup";
-  runtimeInputs = [ coreutils findutils sqlite ];
+  runtimeInputs = [ coreutils findutils gnugrep sqlite ];
   text = ''
     # HOME [WARN BYTES [FLOOR BYTES]]: the unit passes the home only; the
     # flake check aims it at a scratch home and moves the thresholds.
@@ -39,9 +39,21 @@ writeShellApplication {
 
     # No store yet: the store is made once, by hand (`principal init`), and
     # this timer is in place before it. Nothing to copy, and no folder made.
+    # state.json is shared with the plugin's registry, which keeps its own
+    # keys there long before any store: only a "store_id" key says a store
+    # was made. An unreadable state.json is a fault, never "no store".
     if [ ! -e "$home/state.json" ]; then
       echo "no store: $home/state.json is absent; nothing copied"
       exit 0
+    fi
+    rc=0
+    grep -q '"store_id"' "$home/state.json" || rc=$?
+    if [ "$rc" -eq 1 ]; then
+      echo "no store: $home/state.json names no store_id; nothing copied"
+      exit 0
+    elif [ "$rc" -ne 0 ]; then
+      echo "$home/state.json: unreadable; nothing copied" >&2
+      exit 1
     fi
     # state.json names a store, so a missing file is a loss to report, as
     # principal-private reports a missing folder, never a quiet success.

@@ -34,7 +34,20 @@ runCommand "principal-store-backup-test" { nativeBuildInputs = [ sqlite ]; } ''
   run "$h" >"$TMPDIR/out" 2>&1 || fail "no state.json, but it failed"
   grep -q "no store" "$TMPDIR/out" || fail "no state.json, and it did not say no store"
   [ -z "$(ls -A "$h")" ] || fail "no state.json, and something was made: $(ls -A "$h")"
-  # state.json but no store: a loss, reported.
+  # state.json holding only the plugin registry's keys, no store_id: no
+  # store yet, exit 0, nothing made.
+  echo '{"projects":{"made-up":{}},"sittings":[]}' >"$h/state.json"
+  run "$h" >"$TMPDIR/out" 2>&1 || { cat "$TMPDIR/out" >&2; fail "state.json with no store_id, but it failed"; }
+  grep -q "no store" "$TMPDIR/out" || fail "state.json with no store_id, and it did not say no store"
+  [ "$(ls -A "$h")" = state.json ] || fail "state.json with no store_id, and something was made: $(ls -A "$h")"
+  # An unreadable state.json is a fault, not "no store" (skipped if the
+  # build user can read it anyway).
+  chmod 000 "$h/state.json"
+  if [ ! -r "$h/state.json" ]; then
+    run "$h" 2>/dev/null && fail "unreadable state.json, but it exited 0"
+  fi
+  chmod 600 "$h/state.json"
+  # state.json naming a store but no store: a loss, reported.
   echo '{"store_id":"made-up","host":"desk"}' >"$h/state.json"
   run "$h" 2>/dev/null && fail "state.json with no store, but it exited 0"
   [ ! -e "$h/store" ] || fail "state.json with no store, and a store folder was made"
