@@ -247,6 +247,14 @@ in
       "/home/n8/.claude/principal/**/*.part"
       "/home/n8/.claude/principal/**/.*.restoring"
       "/home/n8/.claude/principal/**/*.lock"
+      # The sessions' SQLite store, live (principal-store-backup.nix): read
+      # as bytes while a session writes, the file and its -wal are caught at
+      # different moments and can restore torn. Its checked daily copies in
+      # store/backup/, made just before this unit runs (below), are kept:
+      # they are under the path above.
+      "/home/n8/.claude/principal/store/principal.db"
+      "/home/n8/.claude/principal/store/principal.db-wal"
+      "/home/n8/.claude/principal/store/principal.db-shm"
     ];
     repository = "rclone:";
     passwordFile = "/etc/restic/media.password";
@@ -276,7 +284,12 @@ in
   systemd.services.restic-backups-media = {
     # Same footgun as Samba: without the bulk SSD, restic would snapshot an
     # empty directory on the root filesystem and report success.
-    after = [ "srv-media.mount" ];
+    # And the store's daily copy first (principal-store-backup.nix), so the
+    # snapshot carries one made minutes before. Wants, not Requires: a failed
+    # copy alerts on its own, and this still backs up the copies already
+    # made.
+    after = [ "srv-media.mount" "principal-store-backup.service" ];
+    wants = [ "principal-store-backup.service" ];
     requires = [ "srv-media.mount" ];
     unitConfig.OnFailure = "restic-backups-media-failed.service";
   };
