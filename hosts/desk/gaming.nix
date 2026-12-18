@@ -532,6 +532,13 @@ in
   # raw keys after a reboot (key 04 pressed 4 instead of keypad +).
   home-manager.users.n8.xdg.configFile."autostart/input-remapper-autoload.desktop".source =
     "${config.services.input-remapper.package}/share/applications/input-remapper-autoload.desktop";
+  # The login entry runs only at login, so a restart of the service (a
+  # rebuild, 2026-12-17) left the keys raw until the next login. Autoload
+  # again whenever the service starts, as n8 so it reads n8's presets.
+  # Type=dbus, so this runs once the control bus name is up; "-" keeps a
+  # failure (no preset, no Tartarus) from failing the service.
+  systemd.services.input-remapper.serviceConfig.ExecStartPost =
+    "-${pkgs.util-linux}/bin/runuser -u n8 -- ${config.services.input-remapper.package}/bin/input-remapper-control --command autoload";
 
   # The subvolume under /srv/games (disko.nix), created on first boot of a
   # generation that has it, as nofail cannot stand in for a missing one:
