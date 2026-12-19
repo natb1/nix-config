@@ -559,6 +559,7 @@
               git -C "$TMPDIR/src" add -A
               git -C "$TMPDIR/src" commit -qm src
               git clone -q "$TMPDIR/src" "$WOW_DESK_REFRESH_REPO"
+              export WOW_DESK_REFRESH_PYBIN=${pythonStub}/bin
               export PATH=${claudeStub}/bin:${pythonStub}/bin:$PATH
               go() { : >"$STUB/log"; echo "$1" >"$STUB/fast-mode"; shift; ${script} "$@" >"$TMPDIR/out.txt" 2>&1 || fail "the script failed: $(cat "$TMPDIR/out.txt")"; }
               first() { grep -n -m 1 "$1" "$STUB/log" | cut -d: -f1; }
