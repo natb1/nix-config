@@ -336,6 +336,12 @@ let
   prefsRecord = "${store}/P/prefs/win.json";
   prefsOut = "${forever}/Interface/AddOns/ForeverPlanLog/Prefs.lua";
 
+  # The planning scripts need numpy and scipy, which the user profile's
+  # python3 does not carry. The refresh script puts this one first on its own
+  # PATH, so every python3 it runs has them; the profile's python3 and the
+  # services' PATH (which must hold no store path) are left alone.
+  python = pkgs.python3.withPackages (ps: [ ps.numpy ps.scipy ps.tzdata ]);
+
   # Stable anchors only, as in claude-daemon.nix; no /run/wrappers/bin.
   path = lib.concatStringsSep ":" (lib.unique [
     "${config.home.profileDirectory}/bin"
@@ -467,6 +473,8 @@ let
       claude_args_v3=(${lib.escapeShellArgs claudeArgsV3})
       # The usage limit's reset time is given in New York time.
       export TZDIR=${pkgs.tzdata}/share/zoneinfo
+      # The flake check points WOW_DESK_REFRESH_PYBIN at its python3 stub.
+      export PATH="''${WOW_DESK_REFRESH_PYBIN:-${python}/bin}:$PATH"
 
       exec 9>"''${XDG_RUNTIME_DIR:-/tmp}/wow-desk-refresh.lock"
       if ! flock -n 9; then
