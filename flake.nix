@@ -1051,6 +1051,9 @@
           # unit watches the spool the desk refresh writes, which is n8's and
           # nobody else's, and the sender runs as root (msmtp's password).
           wow-mail-spool-test = pkgs.callPackage ./tests/wow-mail-spool.test.nix { };
+          # desk's daily copy of the sessions' store
+          # (hosts/desk/principal-store-backup.nix), run on a scratch home.
+          principal-store-backup-test = pkgs.callPackage ./tests/principal-store-backup.test.nix { };
           wow-mail-spool-unit =
             let
               lib = nixpkgs.lib;
