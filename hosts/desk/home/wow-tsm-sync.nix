@@ -144,6 +144,9 @@ in
     Unit = {
       Description = "Copy one WoW account's TSM settings to another once no client runs";
       RequiresMountsFor = [ "/srv/games" ];
+      # A rebuild neither restarts nor waits on it: it loops until the game
+      # exits, and home-manager's switch blocked on it (2026-12-20).
+      "X-SwitchMethod" = "keep-old";
     };
     Service = {
       Type = "oneshot";

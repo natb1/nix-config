@@ -1225,6 +1225,10 @@ in
       Wants = [ "claude-daemon.service" "wow-desk-refresh-accounts.service" ];
       After = [ "claude-daemon.service" ];
       RequiresMountsFor = [ "/srv/games" "/srv/git" ];
+      # A rebuild neither restarts nor waits on a running pass (2026-12-20:
+      # home-manager's switch blocked on it, and the system switch with it).
+      # The path units start the next pass on the new unit.
+      "X-SwitchMethod" = "keep-old";
     };
     Service = {
       Type = "oneshot";
@@ -1313,6 +1317,7 @@ in
     Unit = {
       Description = "Write the shared window from desk's local store into the game's Prefs.lua";
       RequiresMountsFor = [ "/srv/games" "/srv/git" ];
+      "X-SwitchMethod" = "keep-old"; # path-triggered: see wow-desk-refresh
     };
     Service = {
       Type = "oneshot";
@@ -1344,6 +1349,7 @@ in
     Unit = {
       Description = "Put a WoW game save's holdings into the Forever AH addon's data (desk's stock fast path)";
       RequiresMountsFor = [ "/srv/games" "/srv/git" ];
+      "X-SwitchMethod" = "keep-old"; # path-triggered: see wow-desk-refresh
     };
     Service = {
       Type = "oneshot";
