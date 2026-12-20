@@ -242,7 +242,7 @@ let
         # manager's, niri's, whatever the shell it was run from has.
         setenv=()
         if [ -n "''${BATTLENET_SEAT:-}" ]; then
-          for v in BATTLENET_SEAT BATTLENET_WOW_WINDOW DISPLAY WAYLAND_DISPLAY PULSE_SINK; do
+          for v in BATTLENET_SEAT BATTLENET_WOW_WINDOW DISPLAY WAYLAND_DISPLAY PULSE_SINK PULSE_PROP; do
             setenv+=("--setenv=$v=''${!v:-}")
           done
         fi

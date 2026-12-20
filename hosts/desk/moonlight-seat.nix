@@ -39,6 +39,16 @@
 #   priority: were the monitor's HDMI sound gone, desk's own sound could
 #   fall back to it, and into the second player's stream.
 #
+# - The seat's streams are pinned there: PULSE_PROP marks the second
+#   Sunshine's and the seat's games' streams node.dont-reconnect, and
+#   pipewire-pulse refuses any client's move of such a stream
+#   (module-protocol-pulse's do_move_stream). On 2026-12-20 a move "to the
+#   default" (which pipewire-pulse records as target.node -1, follow the
+#   default, forgetting PULSE_SINK) took the seat's WoW to desk's HDMI and
+#   the second Sunshine's capture to HDMI's monitor, around the time the HDMI
+#   sink was made again: each machine played both WoWs. The mover was not
+#   found; with the property, none can.
+#
 # - libinput keeps to one seat: devices whose ID_SEAT is not its seat's are
 #   skipped. niri's is seat0, from logind. The sway's comes from libseat's
 #   noop backend, which opens devices itself and always names seat0; it is
@@ -366,7 +376,8 @@ let
       -p Restart=on-failure -p RestartSec=5s \
       --setenv=WAYLAND_DISPLAY="$WAYLAND_DISPLAY" --setenv=DISPLAY="$DISPLAY" \
       --setenv=SWAYSOCK="$SWAYSOCK" \
-      --setenv=PULSE_SINK=${sink} --setenv=BATTLENET_SEAT=moonlight \
+      --setenv=PULSE_SINK=${sink} --setenv=PULSE_PROP=node.dont-reconnect=true \
+      --setenv=BATTLENET_SEAT=moonlight \
       --setenv=CONFIGURATION_DIRECTORY="$HOME/.config/sunshine-seat2" \
       --setenv=PATH=/run/current-system/sw/bin \
       ${sunshine}/bin/sunshine ${sunshineConf}
