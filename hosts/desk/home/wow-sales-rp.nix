@@ -78,7 +78,12 @@ in
   home.packages = [ collect ];
 
   systemd.user.services.wow-sales-rp = {
-    Unit.Description = "Compare the newest auction snapshot with the last (wow-plan sales_rp.py)";
+    Unit = {
+      Description = "Compare the newest auction snapshot with the last (wow-plan sales_rp.py)";
+      # A rebuild neither restarts nor waits on a running comparison
+      # (2026-12-20, see wow-desk-refresh).
+      "X-SwitchMethod" = "keep-old";
+    };
     Service = {
       Type = "oneshot";
       ExecStart = "${collect}/bin/wow-sales-rp";

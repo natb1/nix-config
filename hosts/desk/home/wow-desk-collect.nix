@@ -168,6 +168,9 @@ let
     Unit = {
       Description = description;
       RequiresMountsFor = [ "/srv/git" ];
+      # A rebuild neither restarts nor waits on a running collection
+      # (2026-12-20, see wow-desk-refresh).
+      "X-SwitchMethod" = "keep-old";
     };
     Service = {
       Type = "oneshot";

@@ -539,6 +539,12 @@ in
   # failure (no preset, no Tartarus) from failing the service.
   systemd.services.input-remapper.serviceConfig.ExecStartPost =
     "-${pkgs.util-linux}/bin/runuser -u n8 -- ${config.services.input-remapper.package}/bin/input-remapper-control --command autoload";
+  # A rebuild never takes it down (2026-12-20): a changed unit was stopped
+  # in the switch's stop step, the switch then hung in home-manager's
+  # activation, never reached its start step, and the Tartarus keys went
+  # dead in game. The running daemon keeps going until a reboot or a manual
+  # restart (which the autoload above covers).
+  systemd.services.input-remapper.restartIfChanged = false;
 
   # The subvolume under /srv/games (disko.nix), created on first boot of a
   # generation that has it, as nofail cannot stand in for a missing one:
