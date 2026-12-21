@@ -4733,6 +4733,14 @@ the ones that only guarded icloudpd's delete:
    [`hosts/desk/default.nix`](../hosts/desk/default.nix) (the timer goes with
    it), then `icloudpd-forget n8` before the switch removes the command.
    `/srv/media/icloud/` stays as an archive, read by nothing.
+
+   *Done 2026-12-21, without the last runs of step 1:* `icloudpd@shared` had
+   failed daily since 2026-12-19 on a lapsed 2FA session, Lindsey's photos
+   were confirmed reaching Immich from the app, and the user asked for the
+   iCloud backup to be removed. `icloud.nix` and `icloudpd-verify.py` are
+   gone; `icloudpd-forget n8` and `lindsey` ran first (no session or
+   keyring password is left). The archive's last verified runs are those in
+   `~/.local/state/icloudpd/verify-*.json`.
 3. **Free the quota, last:** on iCloud.com (or Settings → *Apple Account* →
    iCloud → Manage → Photos) *Turn Off & Delete*, once per Apple ID. Apple
    keeps the library 30 days, so that is the last undo.
@@ -4752,7 +4760,8 @@ the ones that only guarded icloudpd's delete:
 - [ ] iCloud external library removed from Immich
 - [ ] The gates above
 - [ ] Cutover on both phones
-- [ ] Last `icloudpd` runs verified, `icloud.nix` removed, `icloudpd-forget n8`
+- [x] `icloud.nix` removed, `icloudpd-forget n8` and `lindsey` — *2026-12-21;
+      the last top-up runs were skipped (session lapsed)*
 - [ ] *Turn Off & Delete* on both Apple IDs; 30 days later, the quota is free
 
 ---
