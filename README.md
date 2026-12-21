@@ -144,7 +144,7 @@ short name `desk` works everywhere through MagicDNS.
    **WoW (Nate)** under it, and `udevadm info -q property
    /dev/input/eventN | grep ID_SEAT` reads `seat-moonlight` for each of the
    `Moonlight seat2 …` devices in `/proc/bus/input/devices` while it runs.
-9. The rest (Google Drive, iCloud Photos, the restic backup) have their own
+9. The rest (Google Drive, the restic backup) have their own
    steps in [State this repo does not manage](#state-this-repo-does-not-manage).
 
 The printer needs nothing: the queue is declared
@@ -475,13 +475,6 @@ These are provisioned by hand and a clean rebuild will not recreate them:
 - `desk`'s itch.io API key, `/etc/itch/api.env` (0440 n8:media, one line
   `ITCH_API_KEY=…`), for media-fetch's tabletop-game searches and
   downloads. Replaced by making a new key at itch.io → Settings → API keys.
-- `desk`'s iCloud Photos backup state, for `hosts/desk/icloud.nix`: one env
-  file per instance in `~/.config/icloudpd/` (Apple ID and library name), each
-  Apple ID's password in gnome-keyring under `service=pyicloud://icloud-password`,
-  and the session cookies in `~/.local/state/icloudpd/<apple-id>/`, which are
-  **not** encrypted. `icloudpd-login <instance>` recreates the last two; the
-  session lapses every couple of months anyway. `icloudpd-forget <instance>`
-  removes them.
 - `desk`'s Bluetooth bond with the iPhone (`/var/lib/bluetooth`) and Tether's
   settings (`~/.config/tether`), from pairing once — see
   `hosts/desk/iphone.nix`. Lost bond: unpair on the phone, pair again.

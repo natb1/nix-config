@@ -5,7 +5,7 @@
 #
 # External libraries, as set up from http://desk:2283 after the first login
 # (they are Immich's database, not this file), each read in place:
-#   iCloud   /srv/media/icloud   (icloudpd's, hosts/desk/icloud.nix)
+#   iCloud   /srv/media/icloud   (icloudpd's archive, retired 2026-12-21)
 #   Flickr   /srv/media/flickr   (the 2026 export, unpacked)
 # Immich reads those, never writes: the immich user is "other" on
 # /srv/media, which is r-x. Deleting one of them from the app is therefore

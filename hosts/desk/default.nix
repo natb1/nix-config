@@ -35,7 +35,6 @@
     ./kavita.nix
     ./immich.nix
     ./soulseek.nix
-    ./icloud.nix
     ./printing.nix
     ./iphone.nix
     ./eco.nix
