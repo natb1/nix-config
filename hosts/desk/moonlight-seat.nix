@@ -2,7 +2,8 @@
 # (2026-12-02): two players at once, each with a screen, a keyboard and a
 # mouse of their own. streaming.nix's Sunshine cannot do this: it streams
 # niri's one screen and its input lands in niri's one focus, so a second
-# player there would share the cursor with the first.
+# player there would share the cursor with the first. (Uinput access: the
+# uinput group, set in streaming.nix.)
 #
 # The seat is a headless sway, on no monitor, rendering on the RX 6600 XT,
 # with its own Sunshine streaming only it:
