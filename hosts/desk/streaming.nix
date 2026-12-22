@@ -64,4 +64,16 @@ in
       }
     ];
   };
+
+  # Both Sunshines (this one and moonlight-seat.nix's) make their keyboards
+  # and mice through /dev/uinput. Without this, access came only from
+  # logind's uaccess ACL, given to the session active on seat0. On
+  # 2026-12-22 niri was restarted over ssh while tty2 was on screen, and
+  # tty1's session became active 17 s after both Sunshines had started: they
+  # ran with no input devices and Moonlight showed no cursor. The group
+  # (the rule that gives it /dev/uinput, mode 0660, comes with
+  # hardware.uinput) does not depend on the session. Takes a reboot: the
+  # lingering user manager keeps the groups it started with.
+  hardware.uinput.enable = true;
+  users.users.n8.extraGroups = [ "uinput" ];
 }
