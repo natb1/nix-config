@@ -29,10 +29,12 @@
   # encryption — gnome-keyring below, holding Chrome's secrets under a
   # password of its own.
   #
-  # autologinOnce confines it to the first login of each boot: log out and you
-  # get a login prompt rather than an immediate re-login loop.
+  # Every login, not just the first of each boot (no autologinOnce): when niri
+  # quits or crashes, tty1 logs back in and starts it again, with no trip to
+  # the keyboard. The cost: logging out logs straight back in, a niri that
+  # cannot start loops on tty1 (ssh in to fix it), and the other ttys log in
+  # without a prompt too.
   services.getty.autologinUser = "n8";
-  services.getty.autologinOnce = true;
 
   # Secret Service, which is what Chrome and most apps expect. Autologin has no
   # password to unlock it with, so it starts locked and asks for its own
