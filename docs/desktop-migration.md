@@ -2608,7 +2608,7 @@ never touches the others.
 | --- | --- | --- |
 | Compositor | **niri** (`programs.niri.enable`, nixpkgs) | Scrolling tiling. The nixpkgs module is enough, so there is no new flake input |
 | niri config | `hosts/desk/home/niri.kdl`, **validated at build** | A flake check runs `niri validate -c` on it, so a typo fails `nix flake check`, not the next login |
-| Login | **getty autologin** on tty1, `exec niri-session -l` from the login shell | No display manager to configure or break. The cost, accepted: a niri crash drops tty1 to a shell |
+| Login | **getty autologin** on tty1, `exec niri-session -l` from the login shell | No display manager to configure or break. When niri exits, tty1 logs in again and restarts it (since 2026-12-22; before that, once per boot) |
 | Screen lock | **None** | Decided: nothing sensitive is protected by the session. It sits behind its own encryption |
 | Bar | **None** | Replaced 2026-09-26 (it was waybar). The clock and status moved into the panel below |
 | Notifications and status | **Quickshell**, a hand-written config in `hosts/desk/home/quickshell/` | One panel on `Mod+Shift+N`: clock; tiles for Tailscale (up/down, exit node), Bluetooth, Wi-Fi and CPU/memory; volume; now playing; tray icons for apps that insist (Steam); then the notification history with do-not-disturb. It is also the notification daemon: pop-ups, action buttons, and critical alerts that stay until dismissed. The history matters once a phone is forwarding everything ([ANCS](#iphone-notifications-over-ancs)). Chosen over swaync (widgets too fixed: a toggle's label cannot change) and over Noctalia/DMS (their panels show notifications on a separate tab from status) |
@@ -2627,7 +2627,7 @@ never touches the others.
 # hosts/desk/desktop.nix
 programs.niri.enable = true;
 services.getty.autologinUser = "n8";
-services.getty.autologinOnce = true;   # tty1, once per boot. Log out and you get a login prompt, not a loop
+# No autologinOnce (removed 2026-12-22): niri comes back whenever it exits
 services.gnome.gnome-keyring.enable = true;
 environment.systemPackages = with pkgs; [ xwayland-satellite fuzzel wl-clipboard pwvucontrol ];
 ```

@@ -16,9 +16,9 @@ let
 in
 {
   # Start niri from the login shell on tty1 only. SSH logins and tty2 get a
-  # plain shell, which is what makes a broken session recoverable: niri
-  # crashing drops tty1 to a prompt rather than to nothing, and the Mac can
-  # still ssh in (its key is in modules/home/default.nix).
+  # plain shell, which is what makes a broken session recoverable: tty1 logs
+  # in again and retries niri whenever it exits (see ../desktop.nix), while the
+  # Mac can still ssh in (its key is in modules/home/default.nix).
   #
   # `-l` is load-bearing. Called with no arguments, niri-session assumes it was
   # started by a display manager and re-execs itself through a *login* shell to
