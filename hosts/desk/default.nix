@@ -38,6 +38,7 @@
     ./printing.nix
     ./iphone.nix
     ./eco.nix
+    ./memory.nix
     ./sensors.nix
     ./power-menu.nix
     ./rebuild-menu.nix

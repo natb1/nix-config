@@ -89,6 +89,9 @@ in
       ExecStart = "${collect}/bin/wow-sales-rp";
       NoNewPrivileges = true;
       TimeoutStartSec = "10min";
+      # A preferred victim if memory runs out (../memory.nix); the next
+      # snapshot runs it again.
+      OOMScoreAdjust = 800;
     };
   };
 

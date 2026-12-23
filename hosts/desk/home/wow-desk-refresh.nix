@@ -1241,6 +1241,10 @@ in
       # settle, a quick table (a short analysis and a 5-minute session) and a
       # 30-minute session, then one more fast path: about 260 minutes.
       TimeoutStartSec = "270min";
+      # If memory runs out, the kernel picks this service's processes before
+      # a game client or the browser (../memory.nix). A killed pass costs
+      # nothing: the next one starts from the path units and redoes the work.
+      OOMScoreAdjust = 800;
     };
   };
 
