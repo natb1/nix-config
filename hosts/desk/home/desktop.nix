@@ -134,8 +134,13 @@ in
     x11.enable = true;
   };
 
+  # Off since 2026-12-24: the monitors stay on. niri 26.04 frees clients' old
+  # buffers only when it draws, and it draws nothing with the monitors off, so
+  # GPU memory climbs into system RAM until the OOM killer runs (niri #3295).
+  # Fixed upstream in a5920c9 (2026-12-20), in no release yet. Set this back
+  # to true once nixpkgs' niri carries that commit (anything after 26.04).
   services.swayidle = {
-    enable = true;
+    enable = false;
     timeouts = [
       {
         timeout = 600;
