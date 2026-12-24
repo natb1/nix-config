@@ -2787,7 +2787,9 @@ Meeting the bar above is necessary but not enough. A LAN-only wake means a
 off the LAN is when the share is needed most (it was verified from the
 iPhone on cellular, 2026-09-25: a live SMB session over a direct tailnet
 path). Until the relay passes, swayidle keeps doing what it does today:
-screens off, never suspend.
+screens off, never suspend. *Changed 2026-12-24:* swayidle is disabled and the
+monitors stay on, until nixpkgs' niri has the fix for the memory leak while they
+are off (niri #3295; see `hosts/desk/home/desktop.nix`).
 
 Nothing on the tailnet can do the job, because the tailnet sleeps with
 `desk`: tailscaled is suspended, the T-Mobile gateway's NAT and firewall

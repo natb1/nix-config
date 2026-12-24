@@ -26,7 +26,8 @@
 # 3440x1440 (or 2560x1080 to save bandwidth) rather than the client's size.
 #
 # niri draws nothing while its monitors are off, so swayidle's
-# power-off-monitors (home/desktop.nix) would leave a black stream: each app
+# power-off-monitors (home/desktop.nix; disabled there since 2026-12-24, for
+# a niri memory leak) would leave a black stream: each app
 # below powers them back on as a stream starts. Moonlight's input arrives
 # through uinput, which niri should count as activity (not yet seen in a
 # stream). A monitor unplugged, or switched off
