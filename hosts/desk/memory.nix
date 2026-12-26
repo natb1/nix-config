@@ -1,4 +1,5 @@
-# Memory headroom: compressed swap in RAM (zram).
+# Memory headroom: compressed swap in RAM (zram), and earlyoom, which acts
+# before the machine locks up.
 #
 # desk has 32 GB and had no swap at all, so anything over the limit went
 # straight to the kernel's out-of-memory killer. On 2026-12-22 that killed
@@ -21,6 +22,19 @@
 # Which process dies if memory does run out is set per service: the WoW desk
 # refresh and the sales collector mark themselves as preferred victims
 # (OOMScoreAdjust in home/wow-desk-refresh.nix and home/wow-sales-rp.nix).
+#
+# The kernel only kills when an allocation fails outright. With zram it keeps
+# compressing instead, and on 2026-12-26 the machine hung that way and had to
+# be reset; the log shows no kill at all. earlyoom watches the memory still
+# available and stops one process while the machine still responds: SIGTERM
+# under 5% (about 1.4 GB), SIGKILL under 2.5%. It acts only when memory and
+# swap are both under their thresholds, so the swap thresholds of 100% make it
+# look at memory alone: free zram is not room, its pages live in the same RAM.
+#
+# It takes the process with the highest oom score, so the services above and
+# the analysis runs (score 1000) go first. The game clients and the Claude
+# sessions are marked to avoid: they go only if nothing else is left. The names
+# are the kernel's, cut at 15 characters (".claude-unwrapp").
 
 { ... }:
 
@@ -29,6 +43,17 @@
     enable = true;
     algorithm = "zstd";
     memoryPercent = 50;
+  };
+
+  services.earlyoom = {
+    enable = true;
+    freeMemThreshold = 5;
+    freeSwapThreshold = 100;
+    freeSwapKillThreshold = 100;
+    extraArgs = [
+      "--avoid"
+      "^(Wow.exe|.claude-unwrapp|claude|sshd|systemd|sway|niri|Xwayland)$"
+    ];
   };
 
   boot.kernel.sysctl = {
