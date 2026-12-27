@@ -463,9 +463,16 @@ These are provisioned by hand and a clean rebuild will not recreate them:
   store-close --target DIR`, then `PRAGMA integrity_check` on the newest copy.
   Retention is manual, from the machine with the unrestricted key, one
   repository at a time and never an unfiltered `--keep-last`:
-  `restic forget --tag store-close --keep-daily 30 --prune` there, and on the
-  media repository with `--path /srv/media`. Each close snapshot holds the
-  seven dated copies, so one kept a day loses nothing.
+  `restic forget --tag store-close --keep-daily N --prune` there, and on the
+  media repository with `--path /srv/media`. N is the owner's to choose:
+  every close snapshot older than N days is deleted, and the store's states
+  older than that go with it from this repository. Within the N days nothing
+  is lost by keeping one a day, since each close snapshot holds the seven
+  dated copies. Run with `--dry-run` first.
+  Successful closes count against the start limit too: a fifth close within
+  two hours does not run, and alerts. The job's size cap bounds what goes
+  offsite for faults only: if the folder is swapped after the check, the
+  bound is what restic uploads in four runs of 15 minutes.
 - `desk`'s git repositories in `/srv/git` (`hosts/desk/git.nix`): working
   trees with no remote, made by hand with `git init`, and any ACLs on them
   (drlindsey's) set by hand. The directory is in the restic backup, so a lost one comes back with
