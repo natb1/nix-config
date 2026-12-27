@@ -62,17 +62,21 @@ runCommand "principal-store-backup-test" { nativeBuildInputs = [ sqlite ]; } ''
     INSERT INTO alpha(name) VALUES ('one'), ('two'), ('three');
     INSERT INTO beta(alpha_id, note) VALUES (1, 'first'), (2, 'second');"
   mkfifo "$TMPDIR/w"
-  sqlite3 "$db" <"$TMPDIR/w" >/dev/null 2>&1 &
+  sqlite3 "$db" <"$TMPDIR/w" >"$TMPDIR/writer" 2>&1 &
   writer=$!
   exec 3>"$TMPDIR/w"
-  printf '%s\n' "PRAGMA wal_autocheckpoint=0;" \
+  printf '%s\n' ".bail on" ".timeout 10000" "PRAGMA wal_autocheckpoint=0;" \
     "INSERT INTO alpha(name) VALUES ('four');" \
-    "BEGIN;" "INSERT INTO alpha(name) VALUES ('uncommitted');" >&3
-  # Wait until the writer holds its transaction: another writer is refused.
+    "BEGIN IMMEDIATE;" "INSERT INTO alpha(name) VALUES ('uncommitted');" \
+    ".print held" >&3
+  # Wait for the writer's own word that 'four' is committed and its
+  # transaction is open. A refused second writer does not say that: the
+  # commit of 'four' refuses one too.
   for i in $(seq 100); do
-    sqlite3 "$db" "BEGIN IMMEDIATE; ROLLBACK;" 2>/dev/null || break
+    grep -qx held "$TMPDIR/writer" && break
     sleep 0.1
   done
+  grep -qx held "$TMPDIR/writer" || { cat "$TMPDIR/writer" >&2; fail "the writer never held its transaction"; }
   sqlite3 "$db" "BEGIN IMMEDIATE; ROLLBACK;" 2>/dev/null && fail "the writer never held its transaction"
   [ -s "$db-wal" ] || fail "the made-up store has no WAL"
 

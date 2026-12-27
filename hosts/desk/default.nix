@@ -30,6 +30,7 @@
     ./media-group.nix
     ./principal-state.nix
     ./principal-store-backup.nix
+    ./principal-store-close.nix
     ./music.nix
     ./jellyfin.nix
     ./kavita.nix
