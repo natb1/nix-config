@@ -3430,7 +3430,9 @@ A backup is a claim until it is restored. All four, before trusting it:
       snapshot `088061a5`, 7.601 GiB in 13:18 (about 9.5 MB/s down over
       Wi-Fi), and `cmp` against `/srv/media/takeout/` was identical. The switch
       installs `restic-media`, which is restic with the unit's repository,
-      password and ssh. Repeat on the full set before the retirement gate*
+      password and ssh. Repeat on the full set before the retirement gate,
+      with `restore latest --path /srv/media`: name the path (or a tag), never
+      a bare `latest`, which is whatever snapshot came last*
 - [ ] Simulate the real failure: make only the media volume fail to mount (a
       bogus `subvol=` in a test generation — the bulk SSD also holds `/` and
       `/boot`, so it cannot be pulled), boot, confirm SSH and Tailscale still

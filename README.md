@@ -450,6 +450,22 @@ These are provisioned by hand and a clean rebuild will not recreate them:
   replaced by generating a new one and swapping the line on the box; a lost
   password cannot be replaced. See `docs/desktop-migration.md`, "Before any
   original is retired", for where the off-machine copies go.
+- The offsite host's line for the key of the close job
+  (`hosts/desk/principal-store-close.nix`), added by hand, once. The job makes
+  the key itself on its first run, beside the media backup's and with the
+  same name plus `-close`. Its public half goes on the host as the media
+  backup's line does, append-only and `restrict`, but serving **a new, empty
+  directory of its own**, never the media repository's. Until then every
+  close fails and alerts. The repository's password is the media backup's. A
+  lost key: delete both halves, run the job, swap the line.
+  Check: `sudo restic-principal-close snapshots` lists only `store-close`
+  snapshots. Restore: `sudo restic-principal-close restore latest --tag
+  store-close --target DIR`, then `PRAGMA integrity_check` on the newest copy.
+  Retention is manual, from the machine with the unrestricted key, one
+  repository at a time and never an unfiltered `--keep-last`:
+  `restic forget --tag store-close --keep-daily 30 --prune` there, and on the
+  media repository with `--path /srv/media`. Each close snapshot holds the
+  seven dated copies, so one kept a day loses nothing.
 - `desk`'s git repositories in `/srv/git` (`hosts/desk/git.nix`): working
   trees with no remote, made by hand with `git init`, and any ACLs on them
   (drlindsey's) set by hand. The directory is in the restic backup, so a lost one comes back with

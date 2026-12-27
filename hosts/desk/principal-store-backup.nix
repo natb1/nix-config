@@ -22,19 +22,29 @@
 # file), and exits 0 saying so. With a store_id and no store, it fails and
 # alerts: a lost store, not a new one.
 #
-# Not here: a restic snapshot of store/backup/ alone at each sitting's close
-# (it needs n8 to start a root unit, a privilege design of its own), and the
-# offsite restore test, owed before the store carries the sessions' work.
+# Beside this: principal-store-close.nix sends store/backup/ alone offsite at
+# each sitting's close, after running this unit. Not here: the offsite
+# restore test, owed before the store carries the sessions' work.
 
-{ pkgs, ... }:
+{ config, lib, pkgs, ... }:
 
 let
-  home = "/home/n8/.claude/principal";
+  inherit (config.principalStore) user home;
   alert = import ./alert.nix { inherit pkgs; };
   backup = pkgs.callPackage ./principal-store-backup-script.nix { };
 in
 {
-  systemd.services.principal-store-backup = {
+  # Whose store, and where: read here and by principal-store-close.nix, and
+  # set to another user by its VM test.
+  options.principalStore = {
+    user = lib.mkOption { type = lib.types.str; default = "n8"; };
+    home = lib.mkOption {
+      type = lib.types.str;
+      default = "${config.users.users.${config.principalStore.user}.home}/.claude/principal";
+    };
+  };
+
+  config.systemd.services.principal-store-backup = {
     description = "Copy the sessions' store to a dated, checked backup";
     unitConfig.OnFailure = "principal-store-backup-failed.service";
     path = [ pkgs.sqlite pkgs.coreutils ];
@@ -42,14 +52,14 @@ in
       Type = "oneshot";
       # n8, not root: the store and its folder are n8's and 0700, and the
       # copy is made n8's and private (UMask) like the store itself.
-      User = "n8";
+      User = user;
       Group = "users";
       UMask = "0077";
       ExecStart = "${backup}/bin/principal-store-backup ${home}";
     };
   };
 
-  systemd.timers.principal-store-backup = {
+  config.systemd.timers.principal-store-backup = {
     wantedBy = [ "timers.target" ];
     timerConfig = {
       OnCalendar = "daily";
@@ -62,7 +72,7 @@ in
   # The alert, as for restic and principal-private (alert.nix): mail and a
   # pop-up. A Persistent timer can fire early in boot, before the network,
   # so the alert waits for network-online.target, as principal-private's.
-  systemd.services.principal-store-backup-failed = {
+  config.systemd.services.principal-store-backup-failed = {
     description = "Alert: principal-store-backup failed";
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
