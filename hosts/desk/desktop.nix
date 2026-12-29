@@ -9,9 +9,42 @@
 # modules/nixos/ is imported unconditionally by the WSL box, which wants none
 # of this. Promote it the day a second machine does.
 
-{ pkgs, ... }:
+{ lib, pkgs, ... }:
 
 {
+  # niri 26.12 ahead of nixpkgs, for the GPU memory leak: the renderer's
+  # texture cache was never cleaned up (niri issue #3295), fixed in v26.12
+  # ("Clean up renderer cache periodically"). nixpkgs still has 26.04. An
+  # overlay, not just programs.niri.package, so the scripts that call
+  # `niri msg` through pkgs.niri (multibox-layout, focus-or-launch, the power
+  # menu, streaming, gaming, swayidle) talk to the same niri that runs. The
+  # override goes once nixpkgs has 26.12; the assertion below says when.
+  nixpkgs.overlays = [
+    (_final: prev: {
+      niri = prev.niri.overrideAttrs (finalAttrs: old: {
+        version = "26.12";
+        src = prev.fetchFromGitHub {
+          owner = "niri-wm";
+          repo = "niri";
+          tag = "v${finalAttrs.version}";
+          hash = "sha256-wEZbbqNJKD1faBXwjys5UPa6My0rahSmk6VC/nAy2A0=";
+        };
+        cargoDeps = prev.rustPlatform.fetchCargoVendor {
+          inherit (finalAttrs) pname version src;
+          hash = "sha256-GlP/o9r1b2xsgH7Op26+zRV5KLZIFfyKJ64Tbe/GRT0=";
+        };
+        passthru = old.passthru // { nixpkgsVersion = old.version; };
+      });
+    })
+  ];
+
+  assertions = [
+    {
+      assertion = !(lib.versionAtLeast pkgs.niri.nixpkgsVersion "26.12");
+      message = "nixpkgs has niri ${pkgs.niri.nixpkgsVersion}: remove the niri 26.12 overlay in hosts/desk/desktop.nix.";
+    }
+  ];
+
   # The compositor. nixpkgs' module is enough — no new flake input — and it
   # wires the xdg portals (gnome + gtk) that screen sharing and file pickers
   # need.

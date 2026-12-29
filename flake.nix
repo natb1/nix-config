@@ -1130,7 +1130,7 @@
               touch "$out"
             '';
           niri-config =pkgs.runCommand "niri-config-valid" { } ''
-            ${pkgs.niri}/bin/niri validate -c ${./hosts/desk/home/niri.kdl}
+            ${self.nixosConfigurations.desk.config.programs.niri.package}/bin/niri validate -c ${./hosts/desk/home/niri.kdl}
             touch "$out"
           '';
           # desk's Quickshell config (the panel and the notification daemon),
