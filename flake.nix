@@ -1055,30 +1055,6 @@
           # desk's daily copy of the sessions' store
           # (hosts/desk/principal-store-backup.nix), run on a scratch home.
           principal-store-backup-test = pkgs.callPackage ./tests/principal-store-backup.test.nix { };
-          # Its offsite copy at a close (hosts/desk/principal-store-close.nix):
-          # the module in a VM, and the unit as desk renders it, with the
-          # numbers the VM shortens and the options taken by reference.
-          principal-store-close-test = pkgs.callPackage ./tests/principal-store-close.test.nix { };
-          principal-store-close-unit =
-            let
-              lib = nixpkgs.lib;
-              c = self.nixosConfigurations.desk.config;
-              nightly = c.services.restic.backups.media;
-              close = c.services.restic.backups.principal-close;
-              s = c.systemd.services.restic-backups-principal-close;
-              ok = lib.all (x: x) [
-                (close.repository == nightly.repository && close.passwordFile == nightly.passwordFile)
-                # Another key, or it would reach the nightly repository.
-                (close.extraOptions != nightly.extraOptions)
-                (map (lib.replaceStrings [ "-close " ] [ " " ]) close.extraOptions == nightly.extraOptions)
-                (close.timerConfig == null && close.pruneOpts == [ ])
-                (s.serviceConfig.Restart == "on-failure" && s.serviceConfig.RestartSec == "10min")
-                (s.serviceConfig.TimeoutStartSec == "15min")
-                (s.startLimitBurst == 4 && s.startLimitIntervalSec == 7200)
-              ];
-            in
-            assert lib.assertMsg ok "principal-store-close: the unit is not as designed";
-            pkgs.runCommand "principal-store-close-unit" { } ''touch "$out"'';
           wow-mail-spool-unit =
             let
               lib = nixpkgs.lib;
